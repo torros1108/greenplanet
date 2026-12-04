@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { adminCookie, isValidAdminSession } from "@/lib/adminAuth";
 import { supabaseAdminRequest } from "@/lib/supabaseAdmin";
 
-const validStatuses = ["new", "confirmed", "paid", "packed", "sent", "cancelled"];
+import { canUpdateOrderStatus, orderStatuses } from "@/lib/adminOperations";
 
 async function requireAdmin() {
   const cookieStore = await cookies();
@@ -32,14 +32,21 @@ export async function PATCH(request: Request) {
     }
 
     const payload = (await request.json()) as { id?: string; status?: string };
-    if (!payload.id || !payload.status || !validStatuses.includes(payload.status)) {
+    if (!payload.id || !payload.status || !orderStatuses.some((status) => status === payload.status)) {
       return NextResponse.json({ error: "Ugyldig ordrestatus" }, { status: 400 });
     }
 
-    const [order] = await supabaseAdminRequest(`orders?id=eq.${encodeURIComponent(payload.id)}`, {
+    const filter = `id=eq.${encodeURIComponent(payload.id)}`;
+    const [current] = await supabaseAdminRequest<Array<{ id: string; status: string }>>(`orders?${filter}&select=id,status`);
+    if (!current) return NextResponse.json({ error: "Ordren findes ikke" }, { status: 404 });
+    if (!canUpdateOrderStatus(current.status, payload.status)) {
+      return NextResponse.json({ error: "Statusændringen er ikke tilladt. Betaling registreres via Stripe." }, { status: 409 });
+    }
+    const [order] = await supabaseAdminRequest(`orders?${filter}&status=eq.${encodeURIComponent(current.status)}`, {
       method: "PATCH",
       body: JSON.stringify({ status: payload.status })
     }) as Array<{ id: string; status: string }>;
+    if (!order) return NextResponse.json({ error: "Ordren er ændret. Opdater og prøv igen." }, { status: 409 });
 
     return NextResponse.json({ order });
   } catch (error) {
@@ -48,26 +55,7 @@ export async function PATCH(request: Request) {
   }
 }
 
-export async function DELETE(request: Request) {
-  try {
-    if (!(await requireAdmin())) {
-      return NextResponse.json({ error: "Ikke logget ind" }, { status: 401 });
-    }
-
-    const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id");
-    if (!id) {
-      return NextResponse.json({ error: "Ordre mangler" }, { status: 400 });
-    }
-
-    await supabaseAdminRequest(`orders?id=eq.${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      headers: { Prefer: "return=minimal" }
-    });
-
-    return NextResponse.json({ ok: true });
-  } catch (error) {
-    console.error(error);
-    return NextResponse.json({ error: "Ordren kunne ikke slettes" }, { status: 500 });
-  }
+export async function DELETE() {
+  if (!(await requireAdmin())) return NextResponse.json({ error: "Ikke logget ind" }, { status: 401 });
+  return NextResponse.json({ error: "Ordrer bevares i historikken. Annullér ubetalte ordrer i stedet." }, { status: 405 });
 }

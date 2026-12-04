@@ -2,6 +2,7 @@
 
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { money } from "@/lib/money";
+import { availableOrderTransitions, canCreatePaymentLink, getOrderMetrics, isPaidOrder, parseInventoryNumber } from "@/lib/adminOperations";
 
 type OrderLine = {
   id: string;
@@ -60,6 +61,7 @@ type AdminProduct = {
   giftbox_eligible: boolean;
   status: string;
   image_url: string | null;
+  updated_at: string;
 };
 
 type AdminVariant = {
@@ -106,7 +108,7 @@ type Customer = {
   latestOrder: string;
 };
 
-type AdminTab = "orders" | "customers" | "inventory" | "activity";
+type AdminTab = "dashboard" | "orders" | "customers" | "inventory" | "activity";
 
 const statusLabels: Record<string, string> = {
   new: "Ny",
@@ -131,7 +133,8 @@ function formatDate(value: string) {
   if (!value) return "Ingen dato";
   return new Intl.DateTimeFormat("da-DK", {
     dateStyle: "medium",
-    timeStyle: "short"
+    timeStyle: "short",
+    timeZone: "Europe/Copenhagen"
   }).format(new Date(value));
 }
 
@@ -197,7 +200,7 @@ function orderAddress(street: string, postcode: string, city: string) {
 
 export default function AdminPage() {
   const [password, setPassword] = useState("");
-  const [activeTab, setActiveTab] = useState<AdminTab>("orders");
+  const [activeTab, setActiveTab] = useState<AdminTab>("dashboard");
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [customerProfiles, setCustomerProfiles] = useState<AdminCustomer[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -215,7 +218,14 @@ export default function AdminPage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isCreatingPayment, setIsCreatingPayment] = useState(false);
-  const [paymentUrl, setPaymentUrl] = useState("");
+  const [paymentLinks, setPaymentLinks] = useState<Record<string, string>>({});
+  const [savingOrderId, setSavingOrderId] = useState("");
+  const [period, setPeriod] = useState(30);
+  const [inventoryFilter, setInventoryFilter] = useState("all");
+  const [inventoryDirty, setInventoryDirty] = useState(false);
+  const [activityAvailable, setActivityAvailable] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState("");
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
   const customers = useMemo(() => {
@@ -245,7 +255,7 @@ export default function AdminPage() {
 
       if (existing) {
         existing.orders.push(order);
-        existing.total += Number(order.total) || 0;
+        existing.total += isPaidOrder(order.status) ? Number(order.total) || 0 : 0;
         if (new Date(order.created_at) > new Date(existing.latestOrder)) existing.latestOrder = order.created_at;
         return;
       }
@@ -259,7 +269,7 @@ export default function AdminPage() {
         postcode: order.customer_postcode,
         city: order.customer_city,
         orders: [order],
-        total: Number(order.total) || 0,
+        total: isPaidOrder(order.status) ? Number(order.total) || 0 : 0,
         latestOrder: order.created_at
       });
     });
@@ -304,9 +314,10 @@ export default function AdminPage() {
         product.sku,
         ...(product.variants || []).flatMap((variant) => [variant.title, variant.sku])
       ].some((value) => searchable(value).includes(term));
-      return matchesStatus && matchesSearch;
+      const matchesInventory = inventoryFilter === "all" || (inventoryFilter === "low" && productHasLowStock(product)) || (inventoryFilter === "out" && product.status === "live" && productTotalStock(product) === 0);
+      return matchesStatus && matchesSearch && matchesInventory;
     });
-  }, [products, productSearch, productStatusFilter]);
+  }, [products, productSearch, productStatusFilter, inventoryFilter]);
 
   const filteredActivities = useMemo(() => {
     return activities.filter((activity) => {
@@ -319,22 +330,22 @@ export default function AdminPage() {
   }, [activities, activityFilter]);
 
   const selectedOrder = useMemo(
-    () => orders.find((order) => order.id === selectedOrderId) || filteredOrders[0] || orders[0],
+    () => filteredOrders.find((order) => order.id === selectedOrderId) || filteredOrders[0],
     [orders, filteredOrders, selectedOrderId]
   );
 
   const selectedCustomer = useMemo(
-    () => customers.find((customer) => customer.key === selectedCustomerKey) || filteredCustomers[0] || customers[0],
+    () => filteredCustomers.find((customer) => customer.key === selectedCustomerKey) || filteredCustomers[0],
     [customers, filteredCustomers, selectedCustomerKey]
   );
 
   const selectedProduct = useMemo(
-    () => products.find((product) => product.id === selectedProductId) || filteredProducts[0] || products[0],
+    () => filteredProducts.find((product) => product.id === selectedProductId) || filteredProducts[0],
     [products, filteredProducts, selectedProductId]
   );
 
   const selectedActivity = useMemo(
-    () => activities.find((activity) => activity.session_id === selectedActivityId) || filteredActivities[0] || activities[0],
+    () => filteredActivities.find((activity) => activity.session_id === selectedActivityId) || filteredActivities[0],
     [activities, filteredActivities, selectedActivityId]
   );
 
@@ -345,55 +356,46 @@ export default function AdminPage() {
   const activeCartCount = activities.filter(isActiveCart).length;
   const abandonedCartCount = activities.filter(isAbandonedCart).length;
 
+  function allowLeaveInventory() {
+    return !inventoryDirty || window.confirm("Du har ikke gemt lagerændringerne. Fortsæt uden at gemme?");
+  }
+
+  function switchTab(tab: AdminTab) {
+    if (tab === activeTab) return;
+    if (!allowLeaveInventory()) return;
+    setActiveTab(tab);
+    setInventoryDirty(false);
+    setNotice("");
+  }
+
   async function loadAdminData() {
     setIsLoading(true);
     setError("");
-
-    const ordersResponse = await fetch("/api/admin/orders");
-    if (ordersResponse.status === 401) {
-      setIsLoggedIn(false);
+    try {
+      const [ordersResponse, productsResponse, customersResponse, activityResponse] = await Promise.all([
+        fetch("/api/admin/orders"), fetch("/api/admin/products"), fetch("/api/admin/customers"), fetch("/api/admin/activity").catch(() => null)
+      ]);
+      if (ordersResponse.status === 401) {
+        setIsLoggedIn(false);
+        setOrders([]); setProducts([]); setCustomerProfiles([]); setActivities([]); setPaymentLinks({});
+        return;
+      }
+      if (!ordersResponse.ok || !productsResponse.ok || !customersResponse.ok) throw new Error("Admin-data kunne ikke hentes. Prøv igen.");
+      const ordersData = await ordersResponse.json() as { orders: AdminOrder[] };
+      const productsData = await productsResponse.json() as { products: AdminProduct[] };
+      const customersData = await customersResponse.json() as { customers: AdminCustomer[] };
+      const activityData = activityResponse?.ok ? await activityResponse.json() as { sessions: AdminActivity[] } : { sessions: [] };
+      setOrders(ordersData.orders); setProducts(productsData.products); setCustomerProfiles(customersData.customers); setActivities(activityData.sessions);
+      setActivityAvailable(!!activityResponse?.ok);
+      setLastUpdated(new Date().toISOString());
+      setIsLoggedIn(true);
+      setInventoryDirty(false);
+      setPassword("");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Data kunne ikke hentes.");
+    } finally {
       setIsLoading(false);
-      return;
     }
-
-    if (!ordersResponse.ok) {
-      setError("Admin-data kunne ikke hentes.");
-      setIsLoading(false);
-      return;
-    }
-
-    const productsResponse = await fetch("/api/admin/products");
-    if (!productsResponse.ok) {
-      setError("Lagerdata kunne ikke hentes.");
-      setIsLoading(false);
-      return;
-    }
-
-    const customersResponse = await fetch("/api/admin/customers");
-    if (!customersResponse.ok) {
-      setError("Kundedata kunne ikke hentes.");
-      setIsLoading(false);
-      return;
-    }
-
-    const activityResponse = await fetch("/api/admin/activity");
-
-    const ordersData = await ordersResponse.json() as { orders: AdminOrder[] };
-    const productsData = await productsResponse.json() as { products: AdminProduct[] };
-    const customersData = await customersResponse.json() as { customers: AdminCustomer[] };
-    const activityData = activityResponse.ok
-      ? await activityResponse.json() as { sessions: AdminActivity[] }
-      : { sessions: [] };
-
-    setOrders(ordersData.orders);
-    setProducts(productsData.products);
-    setCustomerProfiles(customersData.customers);
-    setActivities(activityData.sessions);
-    setSelectedOrderId((current) => current || ordersData.orders[0]?.id || "");
-    setSelectedProductId((current) => current || productsData.products[0]?.id || "");
-    setSelectedActivityId((current) => current || activityData.sessions[0]?.session_id || "");
-    setIsLoggedIn(true);
-    setIsLoading(false);
   }
 
   async function login(event: FormEvent<HTMLFormElement>) {
@@ -401,6 +403,7 @@ export default function AdminPage() {
     setIsLoading(true);
     setError("");
 
+    try {
     const response = await fetch("/api/admin/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -414,6 +417,7 @@ export default function AdminPage() {
     }
 
     await loadAdminData();
+    } catch { setError("Kunne ikke logge ind. Prøv igen."); setIsLoading(false); }
   }
 
   async function logout() {
@@ -424,37 +428,22 @@ export default function AdminPage() {
     setCustomerProfiles([]);
     setActivities([]);
     setPassword("");
+    setPaymentLinks({});
+    setNotice("");
+    setInventoryDirty(false);
   }
 
   async function updateStatus(orderId: string, status: string) {
-    setError("");
-
-    const response = await fetch("/api/admin/orders", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: orderId, status })
-    });
-
-    if (!response.ok) {
-      setError("Status kunne ikke opdateres.");
-      return;
-    }
-
-    setOrders((current) => current.map((order) => order.id === orderId ? { ...order, status } : order));
-  }
-
-  async function deleteOrder(orderId: string) {
-    if (!window.confirm("Vil du slette ordren? Ordrelinjer slettes også.")) return;
-    setError("");
-
-    const response = await fetch(`/api/admin/orders?id=${encodeURIComponent(orderId)}`, { method: "DELETE" });
-    if (!response.ok) {
-      setError("Ordren kunne ikke slettes.");
-      return;
-    }
-
-    setOrders((current) => current.filter((order) => order.id !== orderId));
-    setSelectedOrderId("");
+    if (status === "cancelled" && !window.confirm("Annullér ordren? En eventuel allerede igangværende betaling kan stadig blive gennemført i Stripe.")) return;
+    setError(""); setNotice(""); setSavingOrderId(orderId);
+    try {
+      const response = await fetch("/api/admin/orders", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: orderId, status }) });
+      const data = await response.json() as { order?: { status: string }; error?: string };
+      if (!response.ok || !data.order) throw new Error(data.error || "Status kunne ikke opdateres.");
+      setOrders((current) => current.map((order) => order.id === orderId ? { ...order, status: data.order!.status } : order));
+      setNotice("Ordrestatus er gemt.");
+    } catch (error) { setError(error instanceof Error ? error.message : "Status kunne ikke opdateres."); }
+    finally { setSavingOrderId(""); }
   }
 
   async function updateCustomer(customer: Customer, update: { name: string; email: string; phone: string; address: string; postcode: string; city: string }) {
@@ -517,50 +506,23 @@ export default function AdminPage() {
   }
 
   async function createPaymentLink(orderId: string) {
-    setError("");
-    setPaymentUrl("");
-    setIsCreatingPayment(true);
-
-    const response = await fetch("/api/admin/stripe-checkout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ orderId })
-    });
-
-    setIsCreatingPayment(false);
-
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({ error: "Betalingslink kunne ikke oprettes." })) as { error?: string };
-      setError(data.error || "Betalingslink kunne ikke oprettes.");
-      return;
-    }
-
-    const data = await response.json() as { url: string };
-    setPaymentUrl(data.url);
+    setError(""); setIsCreatingPayment(true);
+    try {
+      const response = await fetch("/api/admin/stripe-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderId }) });
+      const data = await response.json() as { url?: string; error?: string };
+      if (!response.ok || !data.url) throw new Error(data.error || "Betalingslink kunne ikke oprettes.");
+      setPaymentLinks((current) => ({ ...current, [orderId]: data.url! }));
+    } catch (error) { setError(error instanceof Error ? error.message : "Betalingslink kunne ikke oprettes."); }
+    finally { setIsCreatingPayment(false); }
   }
 
-  async function updateProduct(productId: string, update: { stock?: number; price?: number; cost?: number; status?: string; variants?: AdminVariant[] }) {
-    setError("");
-
-    const response = await fetch("/api/admin/products", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: productId, ...update })
-    });
-
-    if (!response.ok) {
-      setError("Produktet kunne ikke opdateres.");
-      return;
-    }
-
-    setProducts((current) => current.map((product) => product.id === productId ? { ...product, ...update } : product));
-  }
-
-  function updateProductVariant(product: AdminProduct, variantId: string, update: Partial<AdminVariant>) {
-    const variants = (product.variants || []).map((variant) =>
-      variant.id === variantId ? { ...variant, ...update } : variant
-    );
-    void updateProduct(product.id, { variants });
+  async function updateProduct(product: AdminProduct, update: InventoryUpdate): Promise<AdminProduct> {
+    const response = await fetch("/api/admin/products", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: product.id, expectedUpdatedAt: product.updated_at, ...update }) });
+    const data = await response.json() as { product?: AdminProduct; error?: string };
+    if (!response.ok || !data.product) throw new Error(data.error || "Produktet kunne ikke gemmes.");
+    setProducts((current) => current.map((item) => item.id === product.id ? data.product! : item));
+    setNotice("Produktet er gemt.");
+    return data.product;
   }
 
   useEffect(() => {
@@ -571,7 +533,7 @@ export default function AdminPage() {
     return (
       <main className="admin-login-page">
         <form className="admin-login-card" onSubmit={login}>
-          <span className="eyebrow">Greenplanet admin</span>
+          <span className="eyebrow">Greenplanet · Admin 2.0</span>
           <h1>Log ind</h1>
           <p>Brug admin-adgangskoden for at se ordrer, kunder og lager.</p>
           <input
@@ -581,7 +543,8 @@ export default function AdminPage() {
             placeholder="Admin-adgangskode"
             type="password"
           />
-          {error && <div className="admin-error">{error}</div>}
+          {error && <div className="admin-error" role="alert">{error}</div>}
+      {notice && <div className="admin-notice" role="status">{notice}</div>}
           <button className="btn primary" type="submit">Log ind</button>
         </form>
       </main>
@@ -592,26 +555,27 @@ export default function AdminPage() {
     <main className="admin-page">
       <header className="admin-header">
         <div>
-          <span className="eyebrow">Greenplanet admin</span>
-          <h1>{activeTab === "orders" ? "Ordrestyring" : activeTab === "customers" ? "Kundestyring" : activeTab === "inventory" ? "Lagerstyring" : "Besøgsaktivitet"}</h1>
+          <span className="eyebrow">Greenplanet · Admin 2.0</span>
+          <h1>{activeTab === "dashboard" ? "Dashboard" : activeTab === "orders" ? "Ordrestyring" : activeTab === "customers" ? "Kundestyring" : activeTab === "inventory" ? "Lagerstyring" : "Besøgsaktivitet"}</h1>
         </div>
         <div className="admin-header-actions">
-          <button className="btn" onClick={loadAdminData}>Opdater</button>
-          <button className="btn" onClick={logout}>Log ud</button>
+          <button className="btn" disabled={isLoading} onClick={() => { if (allowLeaveInventory()) void loadAdminData(); }}>Opdater</button>
+          <button className="btn" onClick={() => { if (allowLeaveInventory()) void logout(); }}>Log ud</button>
         </div>
       </header>
 
       <nav className="admin-tabs" aria-label="Admin navigation">
-        <button className={activeTab === "orders" ? "active" : ""} onClick={() => setActiveTab("orders")}>
+        <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => switchTab("dashboard")}>Dashboard</button>
+        <button className={activeTab === "orders" ? "active" : ""} onClick={() => switchTab("orders")}>
           Ordrer <span>{orders.length}</span>
         </button>
-        <button className={activeTab === "customers" ? "active" : ""} onClick={() => setActiveTab("customers")}>
+        <button className={activeTab === "customers" ? "active" : ""} onClick={() => switchTab("customers")}>
           Kunder <span>{customers.length}</span>
         </button>
-        <button className={activeTab === "inventory" ? "active" : ""} onClick={() => setActiveTab("inventory")}>
+        <button className={activeTab === "inventory" ? "active" : ""} onClick={() => switchTab("inventory")}>
           Lager <span>{lowStockProducts.length} lav</span>
         </button>
-        <button className={activeTab === "activity" ? "active" : ""} onClick={() => setActiveTab("activity")}>
+        <button className={activeTab === "activity" ? "active" : ""} onClick={() => switchTab("activity")}>
           Aktivitet <span>{activeCartCount} kurve</span>
         </button>
       </nav>
@@ -620,12 +584,15 @@ export default function AdminPage() {
         <div><span>Nye ordrer</span><strong>{newOrdersCount}</strong></div>
         <div><span>Afventer betaling</span><strong>{unpaidOrdersCount}</strong></div>
         <div><span>Lavt lager</span><strong>{lowStockProducts.length}</strong></div>
-        <div><span>Aktive besøgende</span><strong>{activeVisitorCount}</strong></div>
-        <div><span>Forladte kurve</span><strong>{abandonedCartCount}</strong></div>
+        <div><span>Aktive besøgende</span><strong>{activityAvailable ? activeVisitorCount : "—"}</strong></div>
+        <div><span>Forladte kurve</span><strong>{activityAvailable ? abandonedCartCount : "—"}</strong></div>
       </section>
 
-      {error && <div className="admin-error">{error}</div>}
+      {error && <div className="admin-error" role="alert">{error}</div>}
+      {notice && <div className="admin-notice" role="status">{notice}</div>}
       {isLoading && <div className="admin-empty">Henter admin-data...</div>}
+
+      {!isLoading && activeTab === "dashboard" && <AdminDashboard orders={orders} products={products} period={period} setPeriod={setPeriod} lastUpdated={lastUpdated} onOrders={(status, id) => { setOrderSearch(""); setOrderStatusFilter(status); setSelectedOrderId(id || ""); switchTab("orders"); }} onInventory={(filter, id) => { setProductSearch(""); setProductStatusFilter("all"); setInventoryFilter(filter); setSelectedProductId(id || ""); switchTab("inventory"); }} />}
 
       {!isLoading && activeTab === "orders" && (
         orders.length === 0 ? <div className="admin-empty">Der er ingen ordrer endnu.</div> : (
@@ -653,7 +620,7 @@ export default function AdminPage() {
                     </button>
                   ))}
                 </div>
-                {selectedOrder && <OrderDetail order={selectedOrder} paymentUrl={paymentUrl} isCreatingPayment={isCreatingPayment} onStatus={updateStatus} onPayment={createPaymentLink} onDelete={deleteOrder} />}
+                {selectedOrder && <OrderDetail order={selectedOrder} paymentUrl={paymentLinks[selectedOrder.id] || ""} isCreatingPayment={isCreatingPayment} isSavingStatus={!!savingOrderId} onStatus={updateStatus} onPayment={createPaymentLink} />}
               </section>
             )}
           </>
@@ -687,7 +654,9 @@ export default function AdminPage() {
                     customer={selectedCustomer}
                     onOpenOrder={(orderId) => {
                       setSelectedOrderId(orderId);
-                      setActiveTab("orders");
+                      setOrderStatusFilter("all");
+                      setOrderSearch("");
+                      switchTab("orders");
                     }}
                     onCustomerUpdate={updateCustomer}
                     onCustomerDelete={deleteCustomer}
@@ -703,10 +672,13 @@ export default function AdminPage() {
         products.length === 0 ? <div className="admin-empty">Der er ingen produkter i lageret.</div> : (
           <>
             <div className="admin-filter-bar">
-              <input value={productSearch} onChange={(event) => setProductSearch(event.target.value)} placeholder="Søg produkt, brand, SKU eller variant" />
-              <select value={productStatusFilter} onChange={(event) => setProductStatusFilter(event.target.value)}>
+              <input value={productSearch} onChange={(event) => { if (allowLeaveInventory()) setProductSearch(event.target.value); }} placeholder="Søg produkt, brand, SKU eller variant" />
+              <select value={productStatusFilter} onChange={(event) => { if (allowLeaveInventory()) setProductStatusFilter(event.target.value); }}>
                 <option value="all">Alle produktstatusser</option>
                 {productStatuses.map((status) => <option key={status} value={status}>{productStatusLabels[status]}</option>)}
+              </select>
+              <select aria-label="Lagerfilter" value={inventoryFilter} onChange={(event) => { if (allowLeaveInventory()) setInventoryFilter(event.target.value); }}>
+                <option value="all">Alle lagerniveauer</option><option value="low">Lavt lager</option><option value="out">Udsolgte produkter</option>
               </select>
             </div>
             {filteredProducts.length === 0 ? <div className="admin-empty">Ingen produkter matcher filteret.</div> : (
@@ -716,7 +688,7 @@ export default function AdminPage() {
                     <button
                       className={`admin-order-card ${selectedProduct?.id === product.id ? "active" : ""}`}
                       key={product.id}
-                      onClick={() => setSelectedProductId(product.id)}
+                      onClick={() => { if (selectedProduct?.id === product.id || allowLeaveInventory()) setSelectedProductId(product.id); }}
                     >
                       <span>{product.brand} · {product.category}</span>
                       <strong>{product.title}</strong>
@@ -727,9 +699,10 @@ export default function AdminPage() {
                 </div>
                 {selectedProduct && (
                   <InventoryDetail
+                    key={selectedProduct.id}
                     product={selectedProduct}
                     onProductUpdate={updateProduct}
-                    onVariantUpdate={updateProductVariant}
+                    onDirtyChange={setInventoryDirty}
                   />
                 )}
               </section>
@@ -739,7 +712,7 @@ export default function AdminPage() {
       )}
 
       {!isLoading && activeTab === "activity" && (
-        activities.length === 0 ? <div className="admin-empty">Der er ingen besøgsaktivitet endnu. Kør SQL-filen i Supabase, og besøg derefter webshoppen.</div> : (
+        !activityAvailable ? <div className="admin-error">Besøgsaktivitet kunne ikke hentes. Prøv at opdatere.</div> : activities.length === 0 ? <div className="admin-empty">Der er ingen besøgsaktivitet endnu.</div> : (
           <>
             <div className="admin-filter-bar">
               <select value={activityFilter} onChange={(event) => setActivityFilter(event.target.value)}>
@@ -863,14 +836,14 @@ function OrderDetail({
   isCreatingPayment,
   onStatus,
   onPayment,
-  onDelete
+  isSavingStatus
 }: {
   order: AdminOrder;
   paymentUrl: string;
   isCreatingPayment: boolean;
   onStatus: (orderId: string, status: string) => void;
   onPayment: (orderId: string) => void;
-  onDelete: (orderId: string) => void;
+  isSavingStatus: boolean;
 }) {
   return (
     <article className="admin-detail panel">
@@ -880,13 +853,11 @@ function OrderDetail({
           <h2>{order.order_number}</h2>
           <p>{formatDate(order.created_at)}</p>
         </div>
-        <select value={order.status} onChange={(event) => onStatus(order.id, event.target.value)}>
-          {statuses.map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}
+        <select aria-label="Ordrestatus" value={order.status} disabled={isSavingStatus || !availableOrderTransitions(order.status).length} onChange={(event) => onStatus(order.id, event.target.value)}>
+          {[order.status, ...availableOrderTransitions(order.status)].map((status) => <option key={status} value={status}>{statusLabels[status]}</option>)}
         </select>
       </div>
-      <div className="admin-danger-row">
-        <button className="btn danger" onClick={() => onDelete(order.id)}>Slet ordre</button>
-      </div>
+      <p className="admin-muted">Betalingsstatus: {isPaidOrder(order.status) ? "Betalt (registreret)" : order.status === "cancelled" ? "Annulleret" : "Afventer Stripe"}. Ordrehistorik bevares.</p>
 
       <div className="admin-summary-row">
         <div><span>Total</span><strong>{money(order.total)}</strong></div>
@@ -894,7 +865,7 @@ function OrderDetail({
         <div><span>Status</span><strong>{statusLabels[order.status] || order.status}</strong></div>
       </div>
 
-      <div className="admin-payment-box">
+      {canCreatePaymentLink(order.status) && <div className="admin-payment-box">
         <div>
           <span>Stripe</span>
           <strong>Betalingslink</strong>
@@ -909,7 +880,7 @@ function OrderDetail({
             <a className="btn" href={paymentUrl} rel="noreferrer" target="_blank">Åbn</a>
           </div>
         )}
-      </div>
+      </div>}
 
       <div className="admin-info-grid">
         <section>
@@ -1003,7 +974,7 @@ function CustomerDetail({
 
       <div className="admin-summary-row">
         <div><span>Ordrer</span><strong>{customer.orders.length}</strong></div>
-        <div><span>Omsætning</span><strong>{money(customer.total)}</strong></div>
+        <div><span>Betalte ordrer</span><strong>{money(customer.total)}</strong></div>
         <div><span>Seneste</span><strong>{formatDate(customer.latestOrder)}</strong></div>
       </div>
 
@@ -1047,86 +1018,114 @@ function CustomerDetail({
   );
 }
 
-function InventoryDetail({
-  product,
-  onProductUpdate,
-  onVariantUpdate
-}: {
-  product: AdminProduct;
-  onProductUpdate: (productId: string, update: { stock?: number; price?: number; cost?: number; status?: string; variants?: AdminVariant[] }) => void;
-  onVariantUpdate: (product: AdminProduct, variantId: string, update: Partial<AdminVariant>) => void;
+type InventoryUpdate = { stock?: number; price?: number; cost?: number; status?: string; variantUpdates?: { id: string; stock?: number; price?: number }[] };
+
+function AdminDashboard({ orders, products, period, setPeriod, lastUpdated, onOrders, onInventory }: {
+  orders: AdminOrder[]; products: AdminProduct[]; period: number; setPeriod: (days: number) => void; lastUpdated: string;
+  onOrders: (status: string, id?: string) => void; onInventory: (filter: string, id?: string) => void;
 }) {
-  const lowVariantCount = (product.variants || []).filter((variant) => variant.status !== "archived" && variant.stock <= 2).length;
+  const metrics = getOrderMetrics(orders, period);
+  const low = products.filter(productHasLowStock);
+  const packing = orders.filter((order) => order.status === "paid");
+  const pending = orders.filter((order) => order.status === "new");
+  const packed = orders.filter((order) => order.status === "packed");
+  const latest = orders.slice(0, 5);
+  return <div className="admin-dashboard">
+    <section className="admin-overview">
+      <div><span className="eyebrow">Forretningsoverblik</span><h2>Dit overblik i dag</h2><p>Følg salg, ordrer og lager. {lastUpdated && `Senest opdateret ${formatDate(lastUpdated)}.`}</p></div>
+      <label>Periode<select value={period} onChange={(event) => setPeriod(Number(event.target.value))}><option value={7}>Seneste 7 døgn</option><option value={30}>Seneste 30 døgn</option><option value={90}>Seneste 90 døgn</option><option value={0}>Alle registrerede ordrer</option></select></label>
+    </section>
+    <div className="admin-sales-grid">
+      <div><span>Betalte ordrer · beløb inkl. fragt</span><strong>{money(metrics.revenue)}</strong></div>
+      <div><span>Registrerede ordrer</span><strong>{metrics.orderCount}</strong></div>
+      <div><span>Betalte ordrer</span><strong>{metrics.paidCount}</strong></div>
+      <div><span>Gennemsnitlig betalt ordre</span><strong>{money(metrics.average)}</strong></div>
+    </div>
+    <p className="admin-muted">Beløb er baseret på ordredato og registreret status (betalt, pakket eller sendt), ikke en afstemning mod Stripe eller bogføring.</p>
+    <section className="admin-dashboard-panel"><h3>Dagens opgaver</h3><div className="admin-task-grid">
+      <button onClick={() => onOrders("new")}><strong>{pending.length}</strong><span>Nye ordrer</span><small>Gennemse ordrer →</small></button>
+      <button onClick={() => onOrders("paid")}><strong>{packing.length}</strong><span>Klar til pakning</span><small>Pak ordrer →</small></button>
+      <button onClick={() => onOrders("packed")}><strong>{packed.length}</strong><span>Klar til afsendelse</span><small>Send ordrer →</small></button>
+      <button onClick={() => onInventory("low")}><strong>{low.length}</strong><span>Produkter med lavt lager</span><small>Se lager →</small></button>
+    </div></section>
+    <div className="admin-dashboard-split">
+      <section className="admin-dashboard-panel"><h3>Seneste ordrer</h3>{latest.length ? latest.map((order) => <button className="admin-dash-row" key={order.id} onClick={() => onOrders(order.status, order.id)}><span><strong>{order.order_number}</strong><small>{formatDate(order.created_at)} · {statusLabels[order.status]}</small></span><b>{money(order.total)}</b></button>) : <p>Ingen ordrer endnu.</p>}</section>
+      <section className="admin-dashboard-panel"><h3>Lageradvarsler</h3>{low.length ? low.slice(0, 6).map((product) => <button className="admin-dash-row" key={product.id} onClick={() => onInventory("low", product.id)}><span><strong>{product.title}</strong><small>{product.sku || product.category}</small></span><b>{productTotalStock(product)} stk.</b></button>) : <p>Ingen produkter med lavt lager.</p>}</section>
+    </div>
+  </div>;
+}
 
-  return (
-    <article className="admin-detail panel">
-      <div className="admin-detail-head">
-        <div>
-          <span className="eyebrow">Lager</span>
-          <h2>{product.title}</h2>
-          <p>{product.brand} · {product.category}</p>
-        </div>
-        <select value={product.status} onChange={(event) => onProductUpdate(product.id, { status: event.target.value })}>
-          {productStatuses.map((status) => <option key={status} value={status}>{productStatusLabels[status]}</option>)}
-        </select>
-      </div>
+function inventoryDraft(product: AdminProduct) {
+  return { stock: String(product.stock), price: String(product.price), cost: String(product.cost), status: product.status,
+    variants: (product.variants || []).map((variant) => ({ id: variant.id, stock: String(variant.stock), price: String(variant.price) })) };
+}
 
-      <div className="admin-summary-row">
-        <div><span>Samlet lager</span><strong>{productTotalStock(product)}</strong></div>
-        <div><span>Pris</span><strong>{money(product.price)}</strong></div>
-        <div><span>Kost</span><strong>{money(product.cost)}</strong></div>
-      </div>
-
-      <div className="admin-inventory-controls">
-        <button className="btn" onClick={() => onProductUpdate(product.id, { stock: Math.max(0, product.stock - 1) })}>-1</button>
-        <input min="0" type="number" value={product.stock} onChange={(event) => onProductUpdate(product.id, { stock: Math.max(0, Number(event.target.value) || 0) })} />
-        <button className="btn" onClick={() => onProductUpdate(product.id, { stock: product.stock + 1 })}>+1</button>
-      </div>
-
-      <div className="admin-price-controls">
-        <label>
-          <span>Salgspris</span>
-          <input min="0" step="0.01" type="number" value={Number(product.price) || 0} onChange={(event) => onProductUpdate(product.id, { price: Math.max(0, Number(event.target.value) || 0) })} />
-        </label>
-        <label>
-          <span>Kostpris</span>
-          <input min="0" step="0.01" type="number" value={Number(product.cost) || 0} onChange={(event) => onProductUpdate(product.id, { cost: Math.max(0, Number(event.target.value) || 0) })} />
-        </label>
-      </div>
-
-      {!!product.variants?.length && (
-        <div className="admin-variant-list">
-          <strong>Variantlager</strong>
-          {product.variants.map((variant) => (
-            <div className="admin-variant-row" key={variant.id}>
-              <div>
-                <span>{variant.title}</span>
-                <em>{variant.sku || "Ingen SKU"} · {money(variant.price)}</em>
-              </div>
-              <button className="btn" onClick={() => onVariantUpdate(product, variant.id, { stock: Math.max(0, variant.stock - 1) })}>-1</button>
-              <input min="0" type="number" value={variant.stock} onChange={(event) => onVariantUpdate(product, variant.id, { stock: Math.max(0, Number(event.target.value) || 0) })} />
-              <button className="btn" onClick={() => onVariantUpdate(product, variant.id, { stock: variant.stock + 1 })}>+1</button>
-              <label className="admin-variant-price">
-                <span>Variantpris</span>
-                <input min="0" step="0.01" type="number" value={Number(variant.price) || 0} onChange={(event) => onVariantUpdate(product, variant.id, { price: Math.max(0, Number(event.target.value) || 0) })} />
-              </label>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="admin-info-grid">
-        <section>
-          <h3>Produktdata</h3>
-          <p>SKU: {product.sku || "Ingen SKU"}</p>
-          <p>Status: {productStatusLabels[product.status] || product.status}</p>
-          <p>Gaveæske-egnet: {product.giftbox_eligible ? "Ja" : "Nej"}</p>
-        </section>
-        <section>
-          <h3>Lageralarm</h3>
-          <p>{productHasLowStock(product) ? `Lav lagerbeholdning${lowVariantCount ? ` på ${lowVariantCount} variant${lowVariantCount === 1 ? "" : "er"}` : ""}. Overvej genbestilling.` : "Lagerbeholdningen ser fin ud."}</p>
-        </section>
-      </div>
-    </article>
-  );
+function InventoryDetail({ product, onProductUpdate, onDirtyChange }: {
+  product: AdminProduct; onProductUpdate: (product: AdminProduct, update: InventoryUpdate) => Promise<AdminProduct>; onDirtyChange: (dirty: boolean) => void;
+}) {
+  const [draft, setDraft] = useState(() => inventoryDraft(product));
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [formError, setFormError] = useState("");
+  const original = inventoryDraft(product);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(original);
+  useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty]);
+  function edit(field: "stock" | "price" | "cost" | "status", value: string) { setDraft((current) => ({ ...current, [field]: value })); setFeedback(""); setFormError(""); }
+  function editVariant(id: string, field: "stock" | "price", value: string) { setDraft((current) => ({ ...current, variants: current.variants.map((v) => v.id === id ? { ...v, [field]: value } : v) })); setFeedback(""); setFormError(""); }
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setFormError(""); setFeedback("");
+    if (!dirty || saving) return;
+    const update: InventoryUpdate = {};
+    for (const field of ["stock", "price", "cost"] as const) {
+      if (draft[field] === original[field] || (field === "stock" && draft.variants.length)) continue;
+      const number = parseInventoryNumber(draft[field], field === "stock");
+      if (number === null) { setFormError("Udfyld lager som et helt tal og priser med højst to decimaler."); return; }
+      update[field] = number;
+    }
+    if (draft.status !== original.status) update.status = draft.status;
+    const changes: NonNullable<InventoryUpdate["variantUpdates"]> = [];
+    for (const item of draft.variants) {
+      const prior = original.variants.find((variant) => variant.id === item.id)!;
+      const change: { id: string; stock?: number; price?: number } = { id: item.id };
+      for (const field of ["stock", "price"] as const) {
+        if (item[field] === prior[field]) continue;
+        const number = parseInventoryNumber(item[field], field === "stock");
+        if (number === null) { setFormError("Kontrollér variantlager og variantpriser."); return; }
+        change[field] = number;
+      }
+      if (Object.keys(change).length > 1) changes.push(change);
+    }
+    if (changes.length) update.variantUpdates = changes;
+    if (!Object.keys(update).length) return;
+    setSaving(true);
+    try { const saved = await onProductUpdate(product, update); setDraft(inventoryDraft(saved)); setFeedback("Ændringer gemt."); }
+    catch (error) { setFormError(error instanceof Error ? error.message : "Ændringer kunne ikke gemmes."); }
+    finally { setSaving(false); }
+  }
+  const variants = product.variants || [];
+  const lowVariantCount = variants.filter((variant) => variant.status !== "archived" && variant.stock <= 2).length;
+  return <article className="admin-detail panel">
+    <div className="admin-detail-head"><div><span className="eyebrow">Lager</span><h2>{product.title}</h2><p>{product.brand} · {product.category}</p></div><span className="activity-status-pill">{productStatusLabels[product.status]}</span></div>
+    <div className="admin-summary-row"><div><span>Samlet lager</span><strong>{productTotalStock(product)}</strong></div><div><span>Salgspris</span><strong>{money(product.price)}</strong></div><div><span>Kostpris</span><strong>{money(product.cost)}</strong></div></div>
+    <form onSubmit={save}>
+      <fieldset className="admin-edit-fields" disabled={saving}>
+        <legend>Redigér produkt</legend>
+        <label>Produktstatus<select value={draft.status} onChange={(event) => edit("status", event.target.value)}>{productStatuses.map((status) => <option key={status} value={status}>{productStatusLabels[status]}</option>)}</select></label>
+        {!variants.length ? <div><span>Antal på lager</span><div className="admin-inventory-controls"><button className="btn" type="button" onClick={() => edit("stock", String(Math.max(0, (Number(draft.stock) || 0) - 1)))} aria-label="Fjern én vare">−1</button><input aria-label="Antal på lager" inputMode="numeric" value={draft.stock} onChange={(event) => edit("stock", event.target.value)} /><button className="btn" type="button" onClick={() => edit("stock", String((Number(draft.stock) || 0) + 1))} aria-label="Tilføj én vare">+1</button></div></div> : <p className="admin-muted">Samlet lager beregnes ud fra variantlageret.</p>}
+        <div className="admin-price-controls"><label><span>Salgspris (kr.)</span><input inputMode="decimal" value={draft.price} onChange={(event) => edit("price", event.target.value)} /></label><label><span>Kostpris (kr.)</span><input inputMode="decimal" value={draft.cost} onChange={(event) => edit("cost", event.target.value)} /></label></div>
+        {!!variants.length && <div className="admin-variant-list"><strong>Variantlager og priser</strong>{draft.variants.map((item) => {
+          const variant = variants.find((v) => v.id === item.id)!;
+          return <div className="admin-variant-row" key={item.id}><div><span>{variant.title}</span><em>{variant.sku || "Ingen SKU"}</em></div><button className="btn" type="button" aria-label={`Fjern én ${variant.title}`} onClick={() => editVariant(item.id, "stock", String(Math.max(0, (Number(item.stock) || 0) - 1)))}>−1</button><input aria-label={`Lager ${variant.title}`} inputMode="numeric" value={item.stock} onChange={(event) => editVariant(item.id, "stock", event.target.value)} /><button className="btn" type="button" aria-label={`Tilføj én ${variant.title}`} onClick={() => editVariant(item.id, "stock", String((Number(item.stock) || 0) + 1))}>+1</button><label className="admin-variant-price"><span>Variantpris</span><input aria-label={`Pris ${variant.title}`} inputMode="decimal" value={item.price} onChange={(event) => editVariant(item.id, "price", event.target.value)} /></label></div>;
+        })}</div>}
+      </fieldset>
+      {formError && <p role="alert" className="admin-error">{formError}</p>}{feedback && <p role="status" className="admin-notice">{feedback}</p>}
+      <div className="admin-save-bar"><span>{dirty ? "Ikke gemte ændringer" : "Ingen ændringer"}</span><button type="button" className="btn" disabled={!dirty || saving} onClick={() => { setDraft(inventoryDraft(product)); setFormError(""); setFeedback(""); }}>Fortryd</button><button type="submit" className="btn primary" disabled={!dirty || saving}>{saving ? "Gemmer…" : "Gem ændringer"}</button></div>
+    </form>
+    <div className="admin-info-grid"><section><h3>Produktdata</h3><p>SKU: {product.sku || "Ingen SKU"}</p><p>Gaveæske-egnet: {product.giftbox_eligible ? "Ja" : "Nej"}</p></section><section><h3>Lageralarm</h3><p>{productHasLowStock(product) ? `Lav lagerbeholdning${lowVariantCount ? ` på ${lowVariantCount} variant(er)` : ""}. Overvej genbestilling.` : "Lagerbeholdningen ser fin ud."}</p></section></div>
+  </article>;
 }

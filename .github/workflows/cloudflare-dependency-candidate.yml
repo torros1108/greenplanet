@@ -17,4 +17,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit --incremental false
       - run: pnpm run test:security
+      - run: pnpm run test:admin
       - run: pnpm run cf:build

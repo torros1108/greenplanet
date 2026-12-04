@@ -519,3 +519,39 @@ textarea { min-height: 104px; resize: vertical; }
   .section-head { align-items: start; flex-direction: column; }
   .big-title { font-size: 46px; }
 }
+
+/* Greenplanet Admin 2.0 — operations dashboard and explicit edits. */
+.admin-notice { margin: 12px 0; padding: 12px 14px; border-radius: 8px; background: #e7f0e5; color: #235337; font-weight: 700; }
+.admin-muted { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.admin-dashboard { display: grid; gap: 18px; }
+.admin-overview { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 18px; padding: 24px; border-radius: 12px; background: #183b29; color: #fffdf7; }
+.admin-overview .eyebrow, .admin-overview p, .admin-overview label { color: #e2ebe0; }
+.admin-overview h2 { color: #fffdf7; margin: 8px 0; font-size: clamp(25px, 3vw, 36px); }
+.admin-overview p { margin: 0; }
+.admin-overview label { display: grid; gap: 6px; min-width: 200px; font-size: 13px; font-weight: 700; }
+.admin-overview select { margin: 0; background: #fffdf7; color: #183b29; }
+.admin-sales-grid, .admin-task-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.admin-sales-grid > div { padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--cream); }
+.admin-sales-grid span { display: block; font-size: 13px; color: var(--muted); }
+.admin-sales-grid strong { display: block; font-size: clamp(20px, 2.4vw, 30px); color: var(--forest); margin-top: 10px; overflow-wrap: anywhere; }
+.admin-dashboard-panel { padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--cream); min-width: 0; }
+.admin-dashboard-panel h3 { margin: 0 0 16px; color: var(--forest); }
+.admin-task-grid button { display: grid; gap: 6px; text-align: left; padding: 16px; background: #edf4ea; border: 1px solid #d1dfce; border-radius: 8px; color: var(--forest); }
+.admin-task-grid button:hover, .admin-dash-row:hover { background: #dcebd9; }
+.admin-task-grid strong { font-size: 28px; }
+.admin-task-grid span { font-weight: 800; }
+.admin-task-grid small { color: var(--muted); }
+.admin-dashboard-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.admin-dash-row { display: flex; gap: 12px; justify-content: space-between; align-items: center; padding: 12px 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--forest); }
+.admin-dash-row small { display: block; margin-top: 4px; color: var(--muted); }
+.admin-dash-row b { flex-shrink: 0; }
+.admin-edit-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.admin-edit-fields legend { font-weight: 800; font-size: 17px; color: var(--forest); margin-bottom: 12px; }
+.admin-edit-fields > label { display: block; font-size: 13px; font-weight: 700; color: var(--forest); margin-bottom: 16px; }
+.admin-save-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px; margin: 12px 0 20px; border: 1px solid var(--line); border-radius: 8px; background: #edf4ea; }
+.admin-save-bar span { flex: 1; color: var(--muted); font-size: 13px; font-weight: 700; }
+.admin-page button:disabled { cursor: not-allowed; opacity: .55; }
+.admin-page :is(button, input, select):focus-visible { outline: 3px solid #498658; outline-offset: 2px; }
+.admin-filter-bar:has(> :nth-child(3)) { grid-template-columns: minmax(200px, 1fr) minmax(150px, 220px) minmax(150px, 220px); }
+@media(max-width: 960px) { .admin-sales-grid, .admin-task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media(max-width: 640px) { .admin-dashboard-split, .admin-filter-bar:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr); } .admin-overview label { width: 100%; } .admin-dashboard-panel { padding: 14px; } .admin-save-bar span { flex-basis: 100%; } .admin-inventory-controls { grid-template-columns: 48px minmax(70px, 1fr) 48px; } }

@@ -57,7 +57,7 @@ begin
     raise exception 'Stripe-beløb stemmer ikke med ordren';
   end if;
 
-  if order_status = 'paid' then
+  if order_status in ('paid', 'packed', 'sent') then
     return query select false, 'already_paid'::text;
     return;
   end if;

@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { adminCookie, isValidAdminSession } from "@/lib/adminAuth";
+import { canCreatePaymentLink } from "@/lib/adminOperations";
 import { supabaseAdminRequest } from "@/lib/supabaseAdmin";
 
 type OrderLine = {
@@ -12,6 +13,7 @@ type OrderLine = {
 type Order = {
   id: string;
   order_number: string;
+  status: string;
   customer_email: string | null;
   customer_name: string | null;
   total: number | string;
@@ -56,6 +58,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Ordren findes ikke" }, { status: 404 });
     }
 
+    if (!canCreatePaymentLink(order.status)) {
+      return NextResponse.json({ error: "Denne ordre kan ikke modtage et nyt betalingslink." }, { status: 409 });
+    }
+    if (order.order_lines.length && order.order_lines.reduce((sum, line) => sum + amountInOre(line.total), 0) !== amountInOre(order.total)) {
+      return NextResponse.json({ error: "Ordrelinjer og total stemmer ikke. Kontrollér ordren før betaling." }, { status: 409 });
+    }
     const params = new URLSearchParams();
     params.set("mode", "payment");
     params.set("submit_type", "pay");
@@ -89,7 +97,8 @@ export async function POST(request: Request) {
       method: "POST",
       headers: {
         Authorization: `Bearer ${stripeSecretKey}`,
-        "Content-Type": "application/x-www-form-urlencoded"
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Idempotency-Key": `greenplanet-admin-order-${order.id}`
       },
       body: params
     });
