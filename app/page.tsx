@@ -132,8 +132,9 @@ type SupabasePageRow = {
 };
 
 function sendEcommerceEvent(name: "view_item" | "add_to_cart" | "remove_from_cart" | "begin_checkout" | "purchase", payload: ReturnType<typeof ecommercePayload>) {
-  if (!hasAnalyticsConsent() || typeof window === "undefined" || !window.gtag) return;
+  if (!hasAnalyticsConsent() || typeof window === "undefined" || !window.gtag || window["ga-disable-G-53L8K46EHN"]) return false;
   window.gtag("event", name, payload);
+  return true;
 }
 
 function cartAnalyticsItems(lines: CartLine[]): AnalyticsItem[] {
@@ -148,8 +149,7 @@ async function trackVerifiedPurchase(orderNumber: string) {
   if (!response.ok) return;
   const data = await response.json() as { paid?: boolean; event?: ReturnType<typeof ecommercePayload> };
   if (!data.paid || !data.event) return;
-  sendEcommerceEvent("purchase", data.event);
-  window.localStorage.setItem(storageKey, "sent");
+  if (sendEcommerceEvent("purchase", data.event)) window.localStorage.setItem(storageKey, "sent");
 }
 function money(value: number) {
   return `${Math.round(value)} kr.`;
