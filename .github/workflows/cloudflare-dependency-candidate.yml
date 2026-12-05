@@ -2,6 +2,8 @@ name: Cloudflare verification
 on:
   push:
     branches: [cloudflare-migration-2026-11-07]
+  pull_request:
+    branches: [cloudflare-migration-2026-11-07]
 permissions:
   contents: read
 jobs:
