@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:analytics": "node --experimental-strip-types --test tests/ga4-page-tracking.test.mjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
