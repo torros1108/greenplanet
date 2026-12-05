@@ -15,6 +15,7 @@ jobs:
           node-version: 22
       - run: corepack enable && corepack prepare pnpm@10 --activate
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run test:analytics
       - run: pnpm exec tsc --noEmit --incremental false
       - run: pnpm run test:security
       - run: pnpm run cf:build
