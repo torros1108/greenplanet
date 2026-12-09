@@ -18,5 +18,11 @@
   },
   "limits": {
     "cpu_ms": 30000
+  },
+  "previews": {
+    "vars": {
+      "NEXT_PUBLIC_APP_URL": "https://greenplanet-preview.invalid",
+      "NEXT_PUBLIC_SITE_URL": "https://greenplanet-preview.invalid"
+    }
   }
 }
