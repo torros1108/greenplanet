@@ -1,0 +1,102 @@
+<!doctype html><html lang="da"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Referrer-Policy" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Qc0utrKm0ATKIwtCJafJQkmmAROhN556jmov3dCpiG4='; style-src 'sha256-n7OpJzlhO8KAxWBP6lnmeLypgOAb3j0KNHIfi4NuyME='; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"><title>Noelle · Greenplanet</title><style>*{box-sizing:border-box}body{font:16px/1.5 system-ui;color:#123c35;background:#f6f8f7;margin:0}main{padding:14px;max-width:600px;margin:auto}h1{font-size:1.35rem;margin:0 0 6px}p{margin:8px 0}label{display:block;font-weight:600;margin:10px 0 3px}input,select,button{font:inherit;border:1px solid #9db7ad;border-radius:9px;padding:9px;background:white;color:#123c35;max-width:100%}input{width:100%;min-width:0}button{cursor:pointer}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #287e5d;outline-offset:2px}#topics{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}#reply{background:white;border:1px solid #ccd8d1;border-radius:12px;padding:12px;overflow-wrap:anywhere}#source{display:block;color:#12563e;font-weight:600}#source[hidden]{display:none}#send{margin-top:8px;background:#123c35;color:white;width:100%}#reset{margin-top:8px}small{display:block;margin-top:8px;color:#52665e}</style></head><body><main><h1>Noelle · Greenplanet</h1><p id="notice">Digital vejviser. Ingen beskeder sendes. Del ikke personlige oplysninger.</p><label for="lang">Sprog / Language</label><select id="lang"><option value="da">Dansk</option><option value="en">English</option></select><div id="topics"></div><p id="reply" role="status" aria-live="polite">Hej! Hvad kan jeg hjælpe dig med?</p><a id="source" hidden target="_top"></a><form id="ask"><label id="label" for="question">Dit spørgsmål</label><input id="question" maxlength="500" autocomplete="off"><button id="send">Spørg Noelle</button></form><button id="reset" type="button">Ny samtale</button><small>Powered by Hoot247</small><noscript>Chatten kræver JavaScript. Gå tilbage til Greenplanet for at finde kontakt og forespørgsel.</noscript></main><script>// Offline commercial onboarding contract. No provider, external requests, records or billing.
+// The profile is authored and approved by the business, not by the visitor.
+const bounded=(v,min,max)=>typeof v==='string'&&v.trim()===v&&v.length>=min&&v.length<=max&&!/[\u0000-\u001f\u007f]/u.test(v);
+const slug=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{1,49}$/.test(v);
+const color=v=>typeof v==='string'&&/^#[0-9a-f]{6}$/i.test(v);
+const language=v=>v==='en'?'en':'da';
+const normal=v=>v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
+const privacy=v=>/\b\d{6}[- ]?\d{4}\b|\b(?:\d[ -]?){8,19}\b|[^\s@]+@[^\s@]+\.[^\s@]+/u.test(v);
+const freeze=v=>Object.freeze(v);
+function origin(v){
+ if(typeof v!=='string')throw Error('Invalid business site');
+ try {const u=new URL(v);if(u.protocol!=='https:'||u.origin!==v||u.username||u.password||!u.hostname.includes('.'))throw Error();return u.origin}catch{throw Error('Invalid business site')}
+}
+function link(v,allowed){
+ try{const u=new URL(v);if(u.protocol!=='https:'||u.origin!==allowed||u.username||u.password||u.search||u.hash)throw Error();return u.href}catch{throw Error('Unapproved business link')}
+}
+function translations(v,lo,hi){
+ if(!v||!bounded(v.da,lo,hi)||!bounded(v.en,lo,hi))throw Error('Both languages required');
+ return freeze({da:v.da,en:v.en});
+}
+function prepareProfile(input){
+ if(!input||!slug(input.id)||!bounded(input.name,2,90)||!color(input.color)||!Number.isSafeInteger(input.revision)||input.revision<1)throw Error('Invalid business profile');
+ const site=origin(input.site),contact=link(input.contact,site);
+ if(!Array.isArray(input.faq)||input.faq.length<1||input.faq.length>80)throw Error('Invalid knowledge quantity');
+ const seen=new Set(),aliasSeen={da:new Set(),en:new Set()};
+ const faq=input.faq.map(row=>{
+  if(!row||!slug(row.id)||seen.has(row.id))throw Error('Duplicate or invalid topic');
+  seen.add(row.id);
+  const question=translations(row.question,3,160),answer=translations(row.answer,3,900);
+  if(row.approved!==true)throw Error('Unapproved knowledge');
+  const aliases={};
+  for(const l of ['da','en']){
+   if(!Array.isArray(row.aliases?.[l])||row.aliases[l].length<1||row.aliases[l].length>16)throw Error('Missing topic aliases');
+   const a=[question[l],...row.aliases[l]].map(v=>{if(!bounded(v,2,160))throw Error('Invalid alias');return normal(v)});
+   const unique=[...new Set(a)];
+   for(const x of unique){if(x.length<2||aliasSeen[l].has(x))throw Error('Ambiguous topic alias');aliasSeen[l].add(x)}
+   aliases[l]=freeze(unique);
+  }
+  return freeze({id:row.id,question,answer,aliases:freeze(aliases),source:link(row.source,site)});
+ });
+ return freeze({id:input.id,name:input.name,color:input.color,revision:input.revision,site,contact,faq:freeze(faq)});
+}
+function createGuide(input){
+ const p=prepareProfile(input);
+ // Stable business identity is captured here, not taken from incoming messages.
+ const fallback=(l)=>({status:'clarify',reply:l==='en'?'I am not sure I have the right answer. Choose a topic or contact the business.':'Jeg er ikke sikker på, at jeg har det rigtige svar. Vælg et emne eller kontakt virksomheden.',source:p.contact});
+ return freeze({
+  business:freeze({id:p.id,name:p.name,color:p.color,revision:p.revision,contact:p.contact}),
+  topics(l){l=language(l);return p.faq.map(x=>freeze({id:x.id,question:x.question[l]}))},
+  choose(id,l){l=language(l);const row=p.faq.find(x=>x.id===id);return row?{status:'answer',reply:row.answer[l],source:row.source}:fallback(l)},
+  ask(value,l){
+   l=language(l);
+   if(typeof value!=='string'||value.length>500||!value.trim())return fallback(l);
+   if(privacy(value))return {status:'privacy',reply:l==='en'?'Please do not share personal or payment information here. Contact the business directly.':'Del ikke personlige oplysninger eller betalingsoplysninger her. Kontakt virksomheden direkte.',source:p.contact};
+   const q=normal(value);if(!q)return fallback(l);
+   const exact=p.faq.filter(r=>r.aliases[l].includes(q));
+   if(exact.length===1)return this.choose(exact[0].id,l);
+   // Only match complete approved phrases, not arbitrarily similar input.
+   const padded=' '+q+' ';
+   const matched=p.faq.filter(r=>r.aliases[l].some(a=>a.length>=4&&padded.includes(' '+a+' ')));
+   if(matched.length===1)return this.choose(matched[0].id,l);
+   return fallback(l);
+  }
+ });
+}
+
+
+const guide=createGuide({"id":"greenplanet","name":"Greenplanet","color":"#83ad8c","site":"https://www.greenplanet.dk","contact":"https://www.greenplanet.dk/","revision":1,"faq":[{"id":"baby","question":{"da":"Har I barsels- og babygaver?","en":"Do you offer maternity and baby gifts?"},"answer":{"da":"Greenplanet samler barselsgaver og babygaver i fine gaveæsker. Se det aktuelle udvalg på hjemmesiden.","en":"Greenplanet offers maternity and baby gifts in gift boxes. Browse the current selection."},"aliases":{"da":["barselsgave","babygave","nybagt mor"],"en":["baby gift","maternity gift"]},"source":"https://www.greenplanet.dk/babygaver","approved":true},{"id":"boxes","question":{"da":"Kan jeg finde en gaveæske?","en":"Can I find a gift box?"},"answer":{"da":"Greenplanet tilbyder gaveæsker fra udvalget på hjemmesiden.","en":"Greenplanet offers gift boxes from its online selection."},"aliases":{"da":["gaveæske","gaveæsker","gavekasse"],"en":["gift box","gift boxes"]},"source":"https://www.greenplanet.dk/gaveaesker","approved":true},{"id":"greeting","question":{"da":"Kan gaven sendes med en personlig hilsen?","en":"Can I send a gift with a personal greeting?"},"answer":{"da":"Greenplanet tilbyder gaveæsker med personlig hilsen og direkte levering. Se mulighederne ved den valgte gave.","en":"Greenplanet offers gift boxes with a personal greeting and direct delivery. Check the options for your chosen gift."},"aliases":{"da":["personlig hilsen","direkte levering","send gave"],"en":["personal greeting","direct delivery"]},"source":"https://www.greenplanet.dk/","approved":true}]});
+const $=id=>document.getElementById(id);
+const lang=$('lang'),input=$('question'),send=$('send');
+let n=0,last=0;
+function show(result){
+ $('reply').textContent=result.reply;
+ const url=new URL(result.source);
+ if(url.origin===new URL(guide.business.contact).origin){
+  $('source').href=url.href;
+  $('source').textContent=lang.value==='en'?'Continue on '+guide.business.name+' ↗':'Gå videre på '+guide.business.name+' ↗';
+  $('source').hidden=false;
+ }
+}
+function reset(){
+ const en=lang.value==='en';document.documentElement.lang=en?'en':'da';
+ n=0;last=0;input.value='';send.disabled=false;input.disabled=false;
+ $('notice').textContent=en?'Digital guide. No messages are sent. Do not share personal information.':'Digital vejviser. Ingen beskeder sendes. Del ikke personlige oplysninger.';
+ $('label').textContent=en?'Your question':'Dit spørgsmål';
+ $('send').textContent=en?'Ask Noelle':'Spørg Noelle';
+ $('reset').textContent=en?'New conversation':'Ny samtale';
+ $('reply').textContent=en?'How can I help you with '+guide.business.name+'?':'Hej! Hvad kan jeg hjælpe dig med hos '+guide.business.name+'?';
+ $('source').hidden=true;$('source').removeAttribute('href');$('topics').replaceChildren();
+ for(const t of guide.topics(lang.value)){
+ const b=document.createElement('button');b.type='button';b.textContent=t.question;
+ b.addEventListener('click',()=>answer(()=>guide.choose(t.id,lang.value)));$('topics').append(b)}
+}
+function answer(get){
+ const now=Date.now();if(now-last<350||n>=20)return;
+ last=now;n++;show(get());if(n===20){send.disabled=true;input.disabled=true}
+}
+lang.value=(navigator.language||'da').toLowerCase().startsWith('en')?'en':'da';
+lang.addEventListener('change',reset);$('reset').addEventListener('click',reset);
+$('ask').addEventListener('submit',e=>{e.preventDefault();if(!input.value.trim())return;answer(()=>guide.ask(input.value,lang.value));input.value=''});
+reset();
+</script></body></html>
