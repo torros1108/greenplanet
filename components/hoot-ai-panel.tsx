@@ -2,10 +2,9 @@
 
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
-import Script from "next/script"
 
 type TurnstileApi = {
-  render: (el: HTMLElement, options: {sitekey: string; action: string; appearance: "interaction-only"; callback: (token: string) => void; "expired-callback": () => void; "error-callback": () => void}) => string
+  render: (el: HTMLElement, options: {sitekey: string; action: string; appearance: "interaction-only"; callback: (token: string) => void; "expired-callback": () => void; "error-callback": () => void; "timeout-callback": () => void}) => string
   reset: (id: string) => void
   remove: (id: string) => void
 }
@@ -14,7 +13,8 @@ const personal = /\b[^\s@]+@[^\s@]+\.[^\s@]+\b|\b(?:\d[ -]?){8,19}\b/
 
 export function HootAiPanel({sitekey}: {sitekey: string}) {
   const [consent, setConsent] = useState(false)
-  const [scriptReady, setScriptReady] = useState(false)
+  const [securityError, setSecurityError] = useState(false)
+  const [securityAttempt, setSecurityAttempt] = useState(0)
   const [challengeReady, setChallengeReady] = useState(false)
   const [language, setLanguage] = useState<"da" | "en">("da")
   const [question, setQuestion] = useState("")
@@ -31,24 +31,73 @@ export function HootAiPanel({sitekey}: {sitekey: string}) {
 
   useEffect(() => { setLanguage(navigator.language.toLowerCase().startsWith("da") ? "da" : "en") }, [])
 
+  // The provider is loaded only after explicit consent. Observe the actual
+  // global API, rather than relying on a framework script-ready callback.
   useEffect(() => {
-    if (!consent || !scriptReady || !target.current || !turnstile()) return
+    if (!consent) return
     let disposed = false
-    const api = turnstile()!
-    try {
-      widget.current = api.render(target.current, {
-        sitekey, action: "hoot_ai", appearance: "interaction-only",
-        callback: (value: string) => { if (!disposed) { token.current = value; setChallengeReady(true) } },
-        "expired-callback": () => { if (!disposed) { token.current = ""; setChallengeReady(false) } },
-        "error-callback": () => { if (!disposed) { token.current = ""; setChallengeReady(false) } },
-      })
-    } catch { token.current = ""; setChallengeReady(false) }
+    let api: TurnstileApi | undefined
+    let interval: number | undefined
+    const clearPoll = () => { if (interval !== undefined) window.clearInterval(interval) }
+    const fail = () => {
+      if (!disposed) { token.current = ""; setChallengeReady(false); setSecurityError(true) }
+    }
+    const render = () => {
+      if (disposed || widget.current !== null || !target.current) return
+      const readyApi = turnstile()
+      if (!readyApi || typeof readyApi.render !== "function") return
+      api = readyApi
+      clearPoll()
+      try {
+        widget.current = api.render(target.current, {
+          sitekey, action: "hoot_ai", appearance: "interaction-only",
+          callback: (value: string) => {
+            if (!disposed && typeof value === "string" && value.length > 0) {
+              token.current = value; setChallengeReady(true); setSecurityError(false)
+            }
+          },
+          "expired-callback": fail,
+          "error-callback": fail,
+          "timeout-callback": fail,
+        })
+      } catch { fail() }
+    }
+    token.current = ""; setChallengeReady(false); setSecurityError(false)
+    const source = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+    if (typeof turnstile()?.render !== "function" && !Array.from(document.scripts).some(script => script.src === source)) {
+      const script = document.createElement("script")
+      script.id = "hoot-ai-turnstile"
+      script.dataset.hootAiScript = "true"
+      script.src = source
+      script.async = true
+      script.defer = true
+      document.head.appendChild(script)
+    }
+    interval = window.setInterval(render, 200)
+    render()
+    const deadline = window.setTimeout(() => { clearPoll(); if (widget.current === null) fail() }, 12000)
     return () => {
-      disposed = true; token.current = ""; setChallengeReady(false)
-      if (widget.current !== null) { try { api.remove(widget.current) } catch {} }
+      disposed = true; clearPoll(); window.clearTimeout(deadline)
+      token.current = ""; setChallengeReady(false)
+      if (widget.current !== null) { try { api?.remove(widget.current) } catch {} }
       widget.current = null
     }
-  }, [consent, scriptReady, sitekey])
+  }, [consent, sitekey, securityAttempt])
+
+  // Also bound the wait for a fresh token after a completed question.
+  useEffect(() => {
+    if (!consent || challengeReady || busy || securityError) return
+    const deadline = window.setTimeout(() => setSecurityError(true), 12000)
+    return () => window.clearTimeout(deadline)
+  }, [consent, challengeReady, busy, securityError, securityAttempt])
+
+  function retrySecurity() {
+    if (!consent || busy) return
+    const script = document.getElementById("hoot-ai-turnstile")
+    if (typeof turnstile()?.render !== "function" && script?.dataset.hootAiScript === "true") script.remove()
+    token.current = ""; setChallengeReady(false); setSecurityError(false)
+    setSecurityAttempt(n => n+1)
+  }
 
   useEffect(() => () => { pending.current?.abort() }, [])
 
@@ -77,7 +126,8 @@ export function HootAiPanel({sitekey}: {sitekey: string}) {
       window.clearTimeout(timer)
       if (pending.current === controller) {
         pending.current = null; setBusy(false)
-        if (widget.current !== null) { try { turnstile()?.reset(widget.current) } catch {} }
+        setSecurityError(false)
+        if (widget.current !== null) { try { turnstile()?.reset(widget.current) } catch { setSecurityError(true) } } else { setSecurityError(true) }
       }
     }
   }
@@ -90,10 +140,10 @@ export function HootAiPanel({sitekey}: {sitekey: string}) {
       <p style={{margin:'.5rem 0'}}><a href="/hoot-ai/privacy" style={{textDecoration:'underline'}}>{en ? 'About privacy and the AI chat' : 'Privatliv og AI-chat'}</a></p>
       {consent && (
         <>
-          <Script id="hoot-ai-turnstile" src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" strategy="afterInteractive" onReady={() => setScriptReady(true)} onError={() => setNotice(fallback)} />
           <form onSubmit={ask} style={{display:"grid",gap:".75rem",marginTop:".75rem"}}>
             <label>{en ? "Your question" : "Dit spørgsmål"}<textarea value={question} maxLength={400} onChange={e => setQuestion(e.target.value)} disabled={busy} rows={3} style={{display:"block",width:"100%",border:"1px solid #aab7bc",borderRadius:"6px",padding:".5rem"}} /></label>
-            <div ref={target} />{!challengeReady && !busy && !notice && <p role="status" style={{fontSize:"0.875rem",margin:0}}>{en ? "Automatic security check…" : "Automatisk sikkerhedskontrol…"}</p>}
+            <div ref={target} />{!challengeReady && !busy && !securityError && <p role="status" style={{fontSize:"0.875rem",margin:0}}>{en ? "Automatic security check…" : "Automatisk sikkerhedskontrol…"}</p>}
+            {securityError && !challengeReady && !busy && <div role="status" style={{fontSize:"0.875rem"}}><p>{en ? "The security check could not finish. Try again, or use the digital guide below." : "Sikkerhedskontrollen kunne ikke gennemføres. Prøv igen, eller brug den digitale vejviser nedenfor."}</p><button type="button" onClick={retrySecurity} style={{textDecoration:"underline"}}>{en ? "Retry security check" : "Prøv sikkerhedskontrol igen"}</button></div>}
             <button type="submit" disabled={!challengeReady || busy || !question.trim()} style={{padding:".65rem",borderRadius:"6px",background:"#52657c",color:"#fff"}}>{busy ? (en ? "Thinking…" : "Et øjeblik…") : (en ? "Ask Noelle" : "Spørg Noelle")}</button>
           </form>
         </>
