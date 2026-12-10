@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "greenplanet-migration-test",
-  "main": ".open-next/worker.js",
+  "main": "cloudflare-worker.mjs",
   "compatibility_date": "2026-11-07",
   "compatibility_flags": [
     "nodejs_compat"
@@ -12,7 +12,9 @@
   },
   "workers_dev": true,
   "keep_vars": true,
+  "services": [{ "binding": "HOOT_CHAT_AI", "service": "hoot247-owned-chat-ai-isolated", "entrypoint": "Greenplanet" }],
   "vars": {
+    "HOOT_CHAT_AI_BRIDGE_ENABLED": "false",
     "NEXT_PUBLIC_APP_URL": "https://www.greenplanet.dk",
     "NEXT_PUBLIC_SITE_URL": "https://www.greenplanet.dk"
   },
@@ -21,6 +23,7 @@
   },
   "previews": {
     "vars": {
+    "HOOT_CHAT_AI_BRIDGE_ENABLED": "false",
       "NEXT_PUBLIC_APP_URL": "https://greenplanet-preview.invalid",
       "NEXT_PUBLIC_SITE_URL": "https://greenplanet-preview.invalid"
     }
