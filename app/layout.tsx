@@ -1,3 +1,4 @@
+import { ConceptTrafficTracker } from "@/components/concept-traffic-tracker"
 import type { Metadata } from "next";
 import AnalyticsConsent from "./AnalyticsConsent";
 import "./styles.css";
@@ -96,6 +97,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
         {children}
         <AnalyticsConsent />
+        <ConceptTrafficTracker />
       </body>
     </html>
   );
