@@ -1,5 +1,7 @@
 "use client";
 
+import { ConceptTrafficPanel } from "@/components/concept-traffic-panel"
+
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { money } from "@/lib/money";
 import { availableOrderTransitions, canCreatePaymentLink, getOrderMetrics, isPaidOrder, parseInventoryNumber } from "@/lib/adminOperations";
@@ -564,6 +566,7 @@ export default function AdminPage() {
         </div>
       </header>
 
+      {activeTab === "dashboard" && <ConceptTrafficPanel />}
       <nav className="admin-tabs" aria-label="Admin navigation">
         <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => switchTab("dashboard")}>Dashboard</button>
         <button className={activeTab === "orders" ? "active" : ""} onClick={() => switchTab("orders")}>

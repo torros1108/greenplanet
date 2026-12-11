@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "greenplanet-migration-test",
   "main": "cloudflare-worker.mjs",
+  "durable_objects": { "bindings": [{ "name": "CONCEPT_TRAFFIC", "class_name": "ConceptTraffic" }] },
+  "migrations": [{ "tag": "concept-traffic-v1", "new_sqlite_classes": ["ConceptTraffic"] }],
   "compatibility_date": "2026-11-07",
   "compatibility_flags": [
     "nodejs_compat"
