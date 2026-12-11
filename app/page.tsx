@@ -1,5 +1,6 @@
 "use client";
 
+import { HootAiPanel } from "@/components/hoot-ai-panel"
 import type { FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -1192,9 +1193,17 @@ export default function Home() {
       <section aria-label="Hoot Chat" style={{maxWidth:"48rem",margin:"1rem auto",padding:"0 1rem"}}>
         <details style={{border:"1px solid #c8d5ce",borderRadius:"12px",padding:"12px",background:"#f6f8f7",color:"#123c35"}}>
           <summary style={{cursor:"pointer",fontWeight:600}}>🦉 Spørg Noelle / Ask Noelle · Greenplanet</summary>
-          <p style={{fontSize:"0.9rem",margin:"0.75rem 0"}}>Digital vejviser. Del ikke personlige oplysninger. / Digital guide. Do not share personal information.</p>
-          <iframe title="Noelle – Greenplanet" src="/hoot-chat.html" sandbox="allow-scripts allow-top-navigation-by-user-activation" referrerPolicy="no-referrer" loading="lazy" style={{width:"100%",height:"min(70vh, 650px)",minHeight:"360px",border:"1px solid #c8d5ce",borderRadius:"8px",background:"#fff"}} />
-          <p style={{marginTop:"0.5rem"}}><a href="/hoot-chat.html">Åbn chatten i fuld størrelse / Open full chat ↗</a></p>
+          {process.env.NEXT_PUBLIC_HOOT_CHAT_AI_ENABLED === "true" && !!process.env.NEXT_PUBLIC_HOOT_CHAT_TURNSTILE_SITE_KEY ? <>
+            <HootAiPanel sitekey={process.env.NEXT_PUBLIC_HOOT_CHAT_TURNSTILE_SITE_KEY!} />
+            <p style={{margin:"0.5rem 0"}}><a href="/hoot-ai">Åbn Noelle i fuld størrelse / Open Noelle ↗</a></p>
+            <details><summary>Brug den digitale vejviser / Use the digital guide</summary>
+              <iframe title="Noelle – Greenplanet, digital vejviser" src="/hoot-chat.html" sandbox="allow-scripts allow-top-navigation-by-user-activation" referrerPolicy="no-referrer" loading="lazy" style={{width:"100%",height:"min(70vh, 650px)",minHeight:"360px",border:"1px solid #c8d5ce",borderRadius:"8px",background:"#fff"}} />
+            </details>
+          </> : <>
+            <p style={{fontSize:"0.9rem",margin:"0.75rem 0"}}>Digital vejviser. Del ikke personlige oplysninger. / Digital guide. Do not share personal information.</p>
+            <iframe title="Noelle – Greenplanet" src="/hoot-chat.html" sandbox="allow-scripts allow-top-navigation-by-user-activation" referrerPolicy="no-referrer" loading="lazy" style={{width:"100%",height:"min(70vh, 650px)",minHeight:"360px",border:"1px solid #c8d5ce",borderRadius:"8px",background:"#fff"}} />
+            <p style={{marginTop:"0.5rem"}}><a href="/hoot-chat.html">Åbn chatten i fuld størrelse / Open full chat ↗</a></p>
+          </>}
         </details>
       </section>
 
