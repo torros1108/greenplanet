@@ -16,7 +16,7 @@
   "keep_vars": true,
   "services": [{ "binding": "HOOT_CHAT_AI", "service": "hoot247-owned-chat-ai-isolated", "entrypoint": "Greenplanet" }],
   "vars": {
-    "HOOT_CHAT_AI_BRIDGE_ENABLED": "false",
+    "HOOT_CHAT_AI_BRIDGE_ENABLED": "true",
     "NEXT_PUBLIC_APP_URL": "https://www.greenplanet.dk",
     "NEXT_PUBLIC_SITE_URL": "https://www.greenplanet.dk"
   },
