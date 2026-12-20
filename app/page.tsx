@@ -1,5 +1,6 @@
 "use client";
 
+import { receptionPhone } from "@/lib/reception-phone"
 import { HootAiPanel } from "@/components/hoot-ai-panel"
 import type { FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1840,6 +1841,7 @@ export default function Home() {
               <span className="eyebrow">{currentPolicy.eyebrow}</span>
               <h2>{currentPolicy.title}</h2>
               <p className="lead">{currentPolicy.intro}</p>
+              {view === "contact" && <p>Ring til vores AI-receptionist Noelle på <a href={receptionPhone.href}><u>{receptionPhone.display}</u></a>. Sig, at du ringer til Greenplanet.</p>}
               <div className="policy-grid">
                 {currentPolicy.sections.map((section) => (
                   <article className="policy-block" key={section.title}>
@@ -1901,6 +1903,7 @@ export default function Home() {
             <div>
               <span>Kundeservice</span>
               <Link href="/kontakt">Kontakt</Link>
+              <a href={receptionPhone.href}>{receptionPhone.display} · Noelle (AI)</a>
               <Link href="/levering">Levering</Link>
               <Link href="/returnering">Returnering</Link>
             </div>

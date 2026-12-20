@@ -1,3 +1,4 @@
+import { receptionPhone } from "@/lib/reception-phone"
 import Link from "next/link";
 
 export function StoreFooter() {
@@ -13,7 +14,7 @@ export function StoreFooter() {
     </div>
     <div className="footer-links">
       <div><span>Shop</span><Link href="/gaveaesker">Gaveæsker</Link><Link href="/babygaver">Baby & barsel</Link><Link href="/wellness">Velvære</Link><Link href="/move">Move</Link><Link href="/#builder">Byg selv</Link></div>
-      <div><span>Kundeservice</span><Link href="/kontakt">Kontakt</Link><Link href="/levering">Levering</Link><Link href="/returnering">Returnering</Link></div>
+      <div><span>Kundeservice</span><Link href="/kontakt">Kontakt</Link><a href={receptionPhone.href}>{receptionPhone.display} · Noelle (AI)</a><Link href="/levering">Levering</Link><Link href="/returnering">Returnering</Link></div>
       <div><span>Jura</span><Link href="/juridisk">Juridisk overblik</Link><Link href="/handelsbetingelser">Handelsbetingelser</Link><Link href="/privatlivspolitik">Privatlivspolitik</Link><Link href="/cookiepolitik">Cookiepolitik</Link></div>
     </div>
   </footer>;
