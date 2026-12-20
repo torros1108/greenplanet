@@ -1,3 +1,4 @@
+import { receptionPhone } from "@/lib/reception-phone"
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -149,6 +150,7 @@ export default async function PublicPageRoute({ params }: { params: Promise<{ sl
         <span className="eyebrow">{page.eyebrow}</span>
         <h1>{page.title}</h1>
         <p className="lead">{page.intro}</p>
+        {slug === "kontakt" && <p>Ring til vores AI-receptionist Noelle på <a href={receptionPhone.href}><u>{receptionPhone.display}</u></a>. Sig, at du ringer til Greenplanet.</p>}
         <div className="policy-grid">
           {page.sections.map((section) => (
             <section className="policy-block" key={section.title}>
@@ -161,6 +163,7 @@ export default async function PublicPageRoute({ params }: { params: Promise<{ sl
       <footer className="public-page-footer">
         <span>Greenplanet · CVR 44640376 · Bøgevejen 6, 2850 Nærum</span>
         <a href="mailto:hello@greenplanet.dk">hello@greenplanet.dk</a>
+        <a href={receptionPhone.href}>{receptionPhone.display} · Noelle (AI)</a>
       </footer>
     </main>
   );

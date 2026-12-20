@@ -1,3 +1,4 @@
+import { receptionPhone } from "@/lib/reception-phone"
 import { ConceptTrafficTracker } from "@/components/concept-traffic-tracker"
 import type { Metadata } from "next";
 import AnalyticsConsent from "./AnalyticsConsent";
@@ -9,6 +10,7 @@ const siteUrl = "https://www.greenplanet.dk";
 const structuredData = {
   "@context": "https://schema.org",
   "@type": "Store",
+  telephone: receptionPhone.e164,
   name: "Greenplanet",
   url: siteUrl,
   image: `${siteUrl}/brand/greenplanet-logo-mint.png`,
