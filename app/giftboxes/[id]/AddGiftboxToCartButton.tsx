@@ -6,6 +6,7 @@ import { analyticsItem, ecommercePayload } from "@/lib/analytics";
 import type { Product, ProductVariant } from "@/lib/data";
 import { canAddProduct, isProductAvailable, publicVariants } from "@/lib/catalogRules";
 import { money } from "@/lib/money";
+import { alreadyInCartLabel, exceedsCartStock } from "@/lib/cartStock";
 
 const cartStorageKey = "greenplanet-cart";
 
@@ -24,6 +25,15 @@ type CartLine = {
     selectedVariants: Record<string, string>;
   };
 };
+
+function readCart(): CartLine[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(cartStorageKey) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export function AddGiftboxToCartButton({
   id,
@@ -57,6 +67,14 @@ export function AddGiftboxToCartButton({
       ? { ...item, price: variant.price, stock: variant.stock, sku: variant.sku, image: variant.image || item.image, selectedVariant: variant }
       : item;
   });
+  const [storedCart, setStoredCart] = useState<CartLine[]>([]);
+  const stockConflict = canAdd && exceedsCartStock(storedCart, resolvedItems);
+  useEffect(() => {
+    const sync = () => setStoredCart(readCart());
+    sync();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
   const adjustedTotal = total + resolvedItems.reduce((sum, item, index) => sum + item.price - items[index].price, 0);
   // For unselected variants, quote the lowest available price rather than the parent product price.
   let displayTotal = adjustedTotal;
@@ -76,14 +94,10 @@ export function AddGiftboxToCartButton({
 
   function addToCart() {
     if (!canAdd) return;
-    const storedCart = window.localStorage.getItem(cartStorageKey);
-    let cart: CartLine[] = [];
-
-    try {
-      const parsed = storedCart ? JSON.parse(storedCart) : [];
-      cart = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      cart = [];
+    const cart = readCart();
+    if (exceedsCartStock(cart, resolvedItems)) {
+      setStoredCart(cart);
+      return;
     }
 
     cart.push({
@@ -134,9 +148,10 @@ export function AddGiftboxToCartButton({
           <div className="giftbox-price-total"><dt>I alt uden fragt</dt><dd>{isStartingPrice && "Fra "}{money(displayTotal)}</dd></div>
         </dl>
       )}
-      <button className="btn primary" type="button" disabled={!canAdd} onClick={addToCart}>
-        {unavailable ? "Udsolgt" : missingVariant ? "Vælg farve først" : "Læg i kurv"}
+      <button className="btn primary" type="button" disabled={!canAdd || stockConflict} onClick={addToCart}>
+        {unavailable ? "Udsolgt" : missingVariant ? "Vælg farve først" : stockConflict ? alreadyInCartLabel : "Læg i kurv"}
       </button>
+      {stockConflict && <p role="status">Et produkt i gaveæsken er allerede valgt i det tilgængelige antal i din kurv.</p>}
     </div>
   );
 }

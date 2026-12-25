@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { hasAnalyticsConsent } from "@/app/AnalyticsConsent";
 import { analyticsItem, ecommercePayload } from "@/lib/analytics";
 import type { Product, ProductVariant } from "@/lib/data";
 import { canAddProduct, isProductAvailable, publicVariants } from "@/lib/catalogRules";
 import { money } from "@/lib/money";
+import { alreadyInCartLabel, exceedsCartStock } from "@/lib/cartStock";
 import { useProductSelection } from "./ProductSelection";
 
 const cartStorageKey = "greenplanet-cart";
@@ -19,6 +20,15 @@ type CartLine = {
   total: number;
   source: { type: "product"; selectedIds: string[]; selectedVariants: Record<string, string> };
 };
+
+function readCart(): CartLine[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(cartStorageKey) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function variantColor(variant?: ProductVariant | null) {
   if (!variant) return null;
@@ -37,6 +47,18 @@ export function AddToCartButton({ product }: { product: Product }) {
   const availablePrices = variants.filter((variant) => variant.stock > 0).map((variant) => variant.price);
   const displayedPrice = selectedVariant?.price ?? (availablePrices.length ? Math.min(...availablePrices) : product.price);
   const isStartingPrice = !selectedVariant && availablePrices.some((price) => price !== displayedPrice);
+  const [storedCart, setStoredCart] = useState<CartLine[]>([]);
+  const item: Product & { selectedVariant?: ProductVariant } = selectedVariant
+    ? { ...product, price: selectedVariant.price, stock: selectedVariant.stock, sku: selectedVariant.sku, image: selectedVariant.image || product.image, selectedVariant }
+    : product;
+  const stockConflict = canAddProduct(product, selectedVariant?.id) && exceedsCartStock(storedCart, [item]);
+
+  useEffect(() => {
+    const sync = () => setStoredCart(readCart());
+    sync();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
 
   useEffect(() => {
     if (hasAnalyticsConsent() && window.gtag) window.gtag("event", "view_item", ecommercePayload(product.price, [analyticsItem({ id: product.id, title: product.title, brand: product.brand, price: product.price })]));
@@ -45,19 +67,11 @@ export function AddToCartButton({ product }: { product: Product }) {
   function addToCart() {
     if (!canAddProduct(product, selectedVariant?.id)) return;
 
-    const storedCart = window.localStorage.getItem(cartStorageKey);
-    let cart: CartLine[] = [];
-
-    try {
-      const parsed = storedCart ? JSON.parse(storedCart) : [];
-      cart = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      cart = [];
+    const cart = readCart();
+    if (exceedsCartStock(cart, [item])) {
+      setStoredCart(cart);
+      return;
     }
-
-    const item: Product & { selectedVariant?: ProductVariant } = selectedVariant
-      ? { ...product, price: selectedVariant.price, stock: selectedVariant.stock, sku: selectedVariant.sku, image: selectedVariant.image || product.image, selectedVariant }
-      : product;
     const title = selectedVariant ? `${product.title} · ${selectedVariant.title}` : product.title;
 
     cart.push({
@@ -104,9 +118,10 @@ export function AddToCartButton({ product }: { product: Product }) {
           </div>
         </div>
       )}
-      <button className="btn primary" type="button" disabled={!canAddProduct(product, selectedVariant?.id)} onClick={addToCart}>
-        {!isProductAvailable(product) ? "Udsolgt" : variants.length > 0 && !selectedVariant ? `Vælg ${variantLabel} først` : "Læg i kurv"}
+      <button className="btn primary" type="button" disabled={!canAddProduct(product, selectedVariant?.id) || stockConflict} onClick={addToCart}>
+        {!isProductAvailable(product) ? "Udsolgt" : variants.length > 0 && !selectedVariant ? `Vælg ${variantLabel} først` : stockConflict ? alreadyInCartLabel : "Læg i kurv"}
       </button>
+      {stockConflict && <p role="status">Det tilgængelige antal er allerede i kurven. Fjern en vare fra kurven, eller vælg en anden variant.</p>}
     </>
   );
 }
