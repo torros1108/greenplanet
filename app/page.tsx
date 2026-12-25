@@ -11,6 +11,7 @@ import { giftboxes as initialGiftboxes, initialProducts, productSpecs, type Gift
 import { polishDanishProductCopy } from "@/lib/publicCopy";
 import { canAddProduct, isProductAvailable, publicVariants } from "@/lib/catalogRules";
 import { money } from "@/lib/money";
+import { alreadyInCartLabel, exceedsCartStock } from "@/lib/cartStock";
 
 const boxPrice = 49;
 const cardPrice = 0;
@@ -471,6 +472,7 @@ export default function Home() {
   const selectedProductVariant =
     selectedProductVariants.find((variant) => variant.id === selectedVariantId) || null;
   const selectedProductVariantUnavailable = !!selectedProduct && (!isProductAvailable(selectedProduct) || (!!selectedProductVariant && selectedProductVariant.stock <= 0));
+  const selectedProductStockConflict = !!selectedProduct && canAddProduct(selectedProduct, selectedProductVariant?.id) && exceedsCartStock(cart, [{ ...selectedProduct, selectedVariant: selectedProductVariant }]);
   const selectedProductPrice = selectedProductVariant?.price ?? selectedProduct?.price ?? 0;
   const filteredBuilderProducts =
     occasion === "Alle" ? eligibleProducts : eligibleProducts.filter((product) => product.occasions.includes(occasion));
@@ -484,6 +486,7 @@ export default function Home() {
     return { product, variants, selectedVariant, item };
   });
   const missingBuilderVariant = selectedBuilderItems.some(({ variants, selectedVariant }) => variants.length > 0 && !selectedVariant);
+  const builderStockConflict = !missingBuilderVariant && exceedsCartStock(cart, selectedBuilderItems.map(({ item }) => item), editingCartLineId);
   const unavailableBuilderItem = selectedBuilderItems.some(({ product, selectedVariant }) => !canAddProduct(product, selectedVariant?.id));
   const customGiftboxTotal = selectedBuilderItems.reduce((sum, { item }) => sum + item.price, 0) + boxPrice;
   const cartTotal = cart.reduce((sum, line) => sum + line.total, 0);
@@ -801,8 +804,8 @@ export default function Home() {
 
   function addGiftboxToCart(giftbox: Giftbox) {
     const items = giftboxProducts(giftbox);
-    if (!items.length || items.length !== giftbox.productIds.length || items.some((item) => !canAddProduct(item))) return;
-    setCart((current) => [
+    if (!cartRestored || !items.length || items.length !== giftbox.productIds.length || items.some((item) => !canAddProduct(item)) || exceedsCartStock(cart, items)) return;
+    setCart((current) => exceedsCartStock(current, items) ? current : [
       ...current,
       {
           id: `cart-${Date.now()}-${giftbox.id}`,
@@ -824,8 +827,10 @@ export default function Home() {
   }
 
   function addCustomGiftboxToCart() {
-    if (unavailableBuilderItem || !selectedBuilderItems.length) return;
+    const items = selectedBuilderItems.map(({ item }) => item);
+    if (!cartRestored || unavailableBuilderItem || !selectedBuilderItems.length || exceedsCartStock(cart, items, editingCartLineId)) return;
     setCart((current) => {
+      if (exceedsCartStock(current, items, editingCartLineId)) return current;
       const existing = editingCartLineId ? current.find((line) => line.id === editingCartLineId) : null;
       const updatedLine: CartLine = {
         id: existing?.id || `cart-${Date.now()}-custom`,
@@ -878,13 +883,14 @@ export default function Home() {
   }
 
   function addProductToCart(product: Product, variant?: ProductVariant | null) {
-    if (!canAddProduct(product, variant?.id)) return;
+    if (!cartRestored || !canAddProduct(product, variant?.id)) return;
     const item: CartItem = variant
       ? { ...product, price: variant.price, stock: variant.stock, sku: variant.sku, image: variant.image || product.image, selectedVariant: variant }
       : product;
 
+    if (exceedsCartStock(cart, [item])) return;
     sendEcommerceEvent("add_to_cart", ecommercePayload(item.price, [analyticsItem({ id: item.id, title: item.title, brand: item.brand, price: item.price, variant: item.selectedVariant?.title })]));
-    setCart((current) => [
+    setCart((current) => exceedsCartStock(current, [item]) ? current : [
       ...current,
         {
           id: `cart-${Date.now()}-${product.id}${variant ? `-${variant.id}` : ""}`,
@@ -1293,6 +1299,7 @@ export default function Home() {
                   const items = giftboxProducts(giftbox);
                   const hasVariants = items.some((item) => publicVariants(item.variants).length > 0);
                   const soldOut = items.some((item) => !isProductAvailable(item));
+                  const stockConflict = !hasVariants && exceedsCartStock(cart, items);
                   return (
                     <GiftboxCard
                       key={giftbox.id}
@@ -1302,8 +1309,8 @@ export default function Home() {
                       available={items.length > 0 && !soldOut}
                       detailLabel={hasVariants ? "Vælg farve" : undefined}
                       purchaseAction={!hasVariants ? (
-                        <button className="btn primary" disabled={!items.length || soldOut} onClick={() => addGiftboxToCart(giftbox)}>
-                          {soldOut ? "Udsolgt" : "Læg i kurv"}
+                        <button className="btn primary" disabled={!cartRestored || !items.length || soldOut || stockConflict} onClick={() => addGiftboxToCart(giftbox)}>
+                          {soldOut ? "Udsolgt" : stockConflict ? alreadyInCartLabel : "Læg i kurv"}
                         </button>
                       ) : undefined}
                     />
@@ -1358,8 +1365,9 @@ export default function Home() {
                 </div>
               )}
               <div className="grid">
-                {productCards.map((card) => (
-                  <article className="card" key={card.key}>
+                {productCards.map((card) => {
+                  const stockConflict = canAddProduct(card.product, card.variant?.id) && exceedsCartStock(cart, [{ ...card.product, selectedVariant: card.variant }]);
+                  return <article className="card" key={card.key}>
                     <div className={`product-visual ${card.product.title.toLowerCase().includes("sports-bh") ? "sports-bra-visual" : ""}`}><ProductVisual product={card.product} variant={card.variant} /></div>
                     <div className="card-body">
                       <div className="meta">{card.meta}</div>
@@ -1382,16 +1390,16 @@ export default function Home() {
                               }
                               addProductToCart(card.product);
                             }}
-                            disabled={card.variant ? !canAddProduct(card.product, card.variant.id) : !isProductAvailable(card.product)}
-                            aria-label={!isProductAvailable(card.product) || card.variant?.stock === 0 ? "Udsolgt" : card.product.category === "Move" && !card.variant ? "Vælg størrelse" : "Læg i kurv"}
+                            disabled={!cartRestored || stockConflict || (card.variant ? !canAddProduct(card.product, card.variant.id) : !isProductAvailable(card.product))}
+                            aria-label={!isProductAvailable(card.product) || card.variant?.stock === 0 ? "Udsolgt" : stockConflict ? alreadyInCartLabel : card.product.category === "Move" && !card.variant ? "Vælg størrelse" : "Læg i kurv"}
                           >
-                            {!isProductAvailable(card.product) || card.variant?.stock === 0 ? "Udsolgt" : card.product.category === "Move" && !card.variant ? "Vælg størrelse" : "Læg i kurv"}
+                            {!isProductAvailable(card.product) || card.variant?.stock === 0 ? "Udsolgt" : stockConflict ? alreadyInCartLabel : card.product.category === "Move" && !card.variant ? "Vælg størrelse" : "Læg i kurv"}
                           </button>
                         </div>
                       </div>
                     </div>
-                  </article>
-                ))}
+                  </article>;
+                })}
               </div>
             </section>
           )}
@@ -1433,10 +1441,10 @@ export default function Home() {
                 <div className="actions purchase-actions">
                   <button
                     className="btn primary"
-                    disabled={(selectedProductVariants.length > 0 && !selectedProductVariant) || selectedProductVariantUnavailable}
+                    disabled={!cartRestored || selectedProductStockConflict || (selectedProductVariants.length > 0 && !selectedProductVariant) || selectedProductVariantUnavailable}
                     onClick={() => addProductToCart(selectedProduct, selectedProductVariant)}
                   >
-                    {selectedProductVariantUnavailable ? "Ikke på lager" : selectedProductVariants.length > 0 && !selectedProductVariant ? (selectedProduct.category === "Move" ? "Vælg størrelse først" : "Vælg variant først") : "Læg i kurv"}
+                    {selectedProductVariantUnavailable ? "Ikke på lager" : selectedProductStockConflict ? alreadyInCartLabel : selectedProductVariants.length > 0 && !selectedProductVariant ? (selectedProduct.category === "Move" ? "Vælg størrelse først" : "Vælg variant først") : "Læg i kurv"}
                   </button>
                   {selectedProduct.giftbox && <button className="btn" onClick={() => {
                     setSelected((current) => current.includes(selectedProduct.id) ? current : [...current, selectedProduct.id].slice(0, 6));
@@ -1582,8 +1590,9 @@ export default function Home() {
                     </div>
                     {missingBuilderVariant && <p className="builder-warning">Vælg farve på alle produkter med varianter, før gaveæsken lægges i kurven.</p>}
                     {!missingBuilderVariant && unavailableBuilderItem && <p className="builder-warning">Et valgt produkt er ikke længere på lager. Fjern det eller vælg en anden variant.</p>}
-                    <button className="btn primary" disabled={unavailableBuilderItem || !selectedBuilderItems.length} onClick={addCustomGiftboxToCart}>
-                      {missingBuilderVariant ? "Vælg farve først" : editingCartLineId ? "Gem ændringer" : "Læg i kurv"}
+                    {!unavailableBuilderItem && builderStockConflict && <p className="builder-warning" role="status">Et produkt er allerede valgt i det tilgængelige antal i din kurv. Fjern varen fra kurven, eller vælg en anden variant.</p>}
+                    <button className="btn primary" disabled={!cartRestored || builderStockConflict || unavailableBuilderItem || !selectedBuilderItems.length} onClick={addCustomGiftboxToCart}>
+                      {missingBuilderVariant ? "Vælg farve først" : builderStockConflict ? alreadyInCartLabel : editingCartLineId ? "Gem ændringer" : "Læg i kurv"}
                     </button>
                   </div>
                 </aside>
