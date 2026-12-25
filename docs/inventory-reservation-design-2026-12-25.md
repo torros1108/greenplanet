@@ -1,6 +1,6 @@
 # Inventory reservation: design and release gate (2026-12-25)
 
-**Design only.** PR #10 addresses same-cart UI inventory. This independent proposal addresses a potential cross-session oversell. It is not evidence that any actual customer paid for unavailable inventory. No production SQL, Stripe sessions, payments, customer data or deployment were used.
+**Design plus test-only database prototype. No runtime integration.** PR #10 addresses same-cart UI inventory. This independent proposal addresses a potential cross-session oversell. It is not evidence that any actual customer paid for unavailable inventory. No production SQL, Stripe sessions, payments, customer data or deployment were used.
 
 ## Observed flow in cloudflare-migration-2026-11-07 (f5cae26)
 - `app/api/checkout/route.ts`: aggregate exact product/variant demand in priceOrder; read price and available stock; POST order and lines separately; create Stripe Checkout Session with order metadata and success/cancel URL. No atomic reservation or persisted session correlation/idempotency/explicit expiry found in this path.
@@ -30,3 +30,6 @@ Run `node --test tests/inventory-reservation-model.test.mjs`. Eight cases model 
 - [Expire a Checkout Session](https://docs.stripe.com/api/checkout/sessions/expire) open sessions only; expired session cannot be completed.
 - [Idempotent requests](https://docs.stripe.com/api/idempotent_requests) stable parameters and key retention.
 - [Fulfilment](https://docs.stripe.com/checkout/fulfillment) paid completion and asynchronous outcomes.
+
+## Disposable PostgreSQL verification
+`tests/inventory-reservation-db.sql` is a test-only primitive, not a Supabase migration. `tests/inventory-reservation-db.sh` refuses outside Actions and starts a fresh local Unix-socket cluster with no TCP listeners or remote credentials. It loads the versioned schema and actual payment RPC, creates entirely synthetic rows, and demonstrates whether two paid-event RPCs can mark both orders paid for one item. The separate prototype holds canonical product rows in order and checks total and variant demand during real concurrent transactions; the script observes a lock wait before confirming that only one hold succeeds. Additional checks cover aggregate duplicate item counts, all-or-none multi-item rejection, and repeated hold rejection. Neither test sends Stripe events to Stripe, pays, emails, accesses customer data, or modifies production. The prototype is deliberately incomplete: atomic creation of order+lines and holds, durable idempotency, Stripe session/terminal reconciliation, admin and catalog integration, security review and sandbox end-to-end testing remain release gates. Do not copy this test schema into production.
