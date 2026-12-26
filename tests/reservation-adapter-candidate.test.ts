@@ -127,7 +127,7 @@ test("signed event alone cannot consume; provider current paid session and match
   f.setPaid();
   f.latest.intent!.amount_received=1;assert.equal(await evidence(f),"pending");
   f.latest.intent!.amount_received=55590;
-  f.latest.intent!.metadata!.order_id="wrong";assert.equal(await evidence(f),"pending");
+  f.latest.intent!.metadata!.order_id="wrong";assert.equal(await evidence(f),"mismatch");
   f.latest.intent!.metadata!.order_id=f.latest.session.metadata!.order_id;
   f.latest.session.currency="usd";assert.equal(await evidence(f),"mismatch");
   f.latest.session.currency="dkk";f.latest.account="acct_other";assert.equal(await evidence(f),"mismatch");
