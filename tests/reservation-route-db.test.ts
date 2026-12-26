@@ -22,10 +22,10 @@ const fakeEnv={GREENPLANET_RESERVATION_ENABLED:"true",GREENPLANET_RESERVATION_HM
 Object.assign(process.env,fakeEnv);
 delete process.env.SUPABASE_SECRET_KEY;
 
-type FakeSession={id:string;url:string;status:string;payment_status:string;amount_total:number;currency:string;livemode:boolean;mode:string;expires_at:number;metadata:{order_id:string;order_number:string};payment_intent:string|null};
+type FakeSession={id:string;url:string;status:string;payment_status:string;amount_total:number;currency:string;livemode:boolean;mode:string;expires_at:number;metadata:{order_id:string;order_number:string;reservation_id:string};payment_intent:string|null};
 const sessions=new Map<string,FakeSession>(),intents=new Map<string,unknown>();
 let createCalls=0,expireCalls=0;const mailKeys=new Set<string>();
-let failCreate=false;
+let failCreate=false,loseCreateResponse=false;
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (input,init)=>{
  const url=new URL(typeof input==="string"?input:input instanceof URL?input.href:input.url);
@@ -56,11 +56,11 @@ globalThis.fetch=async (input,init)=>{
   if(url.pathname==="/v1/checkout/sessions"&&init?.method==="POST"){
     createCalls++;if(failCreate)throw Error("Synthetic network timeout");
     const p=new URLSearchParams(String(init.body)),id="cs_synthetic_"+createCalls;
-    const metadata={order_id:p.get("metadata[order_id]")!,order_number:p.get("metadata[order_number]")!};
+    const metadata={order_id:p.get("metadata[order_id]")!,order_number:p.get("metadata[order_number]")!,reservation_id:p.get("metadata[reservation_id]")!};
     assert.equal(new Headers(init.headers).get("idempotency-key"),"greenplanet-reservation-"+metadata.order_id);
     const total=[...p.entries()].filter(([k])=>k.endsWith("[unit_amount]")).reduce((n,[,v])=>n+Number(v),0);
     const s:FakeSession={id,url:"https://checkout.stripe.com/c/pay/"+id,status:"open",payment_status:"unpaid",amount_total:total,currency:"dkk",livemode:false,mode:"payment",expires_at:Number(p.get("expires_at")),metadata,payment_intent:null};
-    sessions.set(id,s);return Response.json(s);
+    sessions.set(id,s);if(loseCreateResponse){loseCreateResponse=false;throw Error("Synthetic lost create response");}return Response.json(s);
   }
   const m=url.pathname.match(/^\/v1\/checkout\/sessions\/([^/]+)(\/expire)?$/);
   if(m){const s=sessions.get(m[1]);assert.ok(s);if(m[2]){expireCalls++;s.status="expired";}return Response.json(s);}
@@ -108,7 +108,7 @@ test("actual route handlers + candidate SQL + mocked Stripe and mail, no real ne
  assert.equal((await submit(order(),"2".repeat(64))).status,409);assert.equal(createCalls,1);
  assert.equal((await submit(order(),"1".repeat(64))).status,200);assert.equal(createCalls,1);
  const edited=order();edited.delivery.note="changed";assert.equal((await submit(edited,"1".repeat(64))).status,409);
- assert.equal((await reservedAdminPaymentLink(id)).status,200);assert.equal(createCalls,1);
+ assert.equal((await reservedAdminPaymentLink(id,async()=>true)).status,200);assert.equal(createCalls,1);
  assert.equal((await signed(s,"evt_pending","checkout.session.async_payment_failed"))!.status,200);
  assert.equal(sql("select count(*) from public.reservation_holds where order_id="+q(id)),"2");
  pay(s);
@@ -135,6 +135,97 @@ test("actual route handlers + candidate SQL + mocked Stripe and mail, no real ne
  assert.equal((await submit(order(false),"4".repeat(64))).status,409);
  assert.equal(createCalls,3);assert.equal(sql("select count(*) from public.reservation_attempts where state='unknown'"),"1");
  assert.equal(sql("select sum(quantity) from public.reservation_holds"),"1");
+
+ // Unknown legacy create with no provider result is held and cannot be blindly retried.
+ const unknownId=sql("select id from public.reservation_attempts where state='unknown'");
+ const unknownLink=await reservedAdminPaymentLink(unknownId,async()=>true);
+ assert.equal(unknownLink.status,409);assert.equal((await unknownLink.json()).code,"unknown_session");
+ assert.equal((await reservedAdminCancel(unknownId,async()=>true)).status,409);
+ assert.equal(sql("select cancellation_requested from public.reservation_attempts where id="+q(unknownId)),"t");
+ assert.equal(sql("select sum(quantity) from public.reservation_holds where order_id="+q(unknownId)),"1");
+ failCreate=false;
+
+ // Fresh synthetic SKU for recovery paths: no other product or gift composition changes.
+ sql("insert into public.products(legacy_id,slug,title,brand,category,description,price,stock,variants,status) values ('p3','synthetic-p3','Synthetic recovery','Test','test','test',100,6,'[]','live')");
+ const recoveryOrder=()=>{const v=order(false);v.lines[0].items=[item("p3")];return v;};
+ const latestSession=()=>[...sessions.values()].at(-1)!;
+ async function lost(token:string){
+   loseCreateResponse=true;
+   const before=createCalls;
+   assert.equal((await submit(recoveryOrder(),token)).status,409);
+   assert.equal(createCalls,before+1);
+   const v=latestSession();
+   assert.equal(sql("select state from public.reservation_attempts where id="+q(v.metadata.order_id)),"unknown");
+   assert.equal(sql("select count(*) from public.reservation_holds where order_id="+q(v.metadata.order_id)),"1");
+   assert.equal((await submit(recoveryOrder(),token)).status,409);assert.equal(createCalls,before+1);
+   return v;
+ }
+ const recovered=await lost("5".repeat(64)),recoveredId=recovered.metadata.order_id;
+ assert.equal((await reservedAdminPaymentLink(recoveredId,async()=>false,recovered.id)).status,401);
+ const wrong=await reservedAdminPaymentLink(recoveredId,async()=>true,s.id);
+ assert.equal(wrong.status,409);assert.equal((await wrong.json()).code,"conflict");
+ assert.equal(sql("select state from public.reservation_attempts where id="+q(recoveredId)),"unknown");
+ const existing=await reservedAdminPaymentLink(recoveredId,async()=>true,recovered.id);
+ assert.equal(existing.status,200);assert.equal((await existing.json()).id,recovered.id);
+ assert.equal(sql("select session_id from public.reservation_attempts where id="+q(recoveredId)),recovered.id);
+ assert.equal((await reservedAdminCancel(recoveredId,async()=>true)).status,200);
+
+ // Signed webhook can bind an independently retrieved session when create response
+ // was lost, then consume/release exactly once (never trust event body alone).
+ const paidEarly=await lost("6".repeat(64));pay(paidEarly);
+ assert.equal((await signed(paidEarly,"evt_early_paid"))!.status,200);
+ assert.equal(sql("select status from public.orders where id="+q(paidEarly.metadata.order_id)),"paid");
+ assert.equal(sql("select stock from public.products where legacy_id='p3'"),"5");
+ assert.equal(mailKeys.size,6);
+ assert.equal((await signed(paidEarly,"evt_early_paid"))!.status,200);assert.equal(mailKeys.size,6);
+ const expiredEarly=await lost("7".repeat(64));expiredEarly.status="expired";
+ assert.equal((await signed(expiredEarly,"evt_early_expired","checkout.session.expired"))!.status,200);
+ assert.equal(sql("select state from public.reservation_attempts where id="+q(expiredEarly.metadata.order_id)),"terminal_unpaid");
+ assert.equal(sql("select count(*) from public.reservation_holds where order_id="+q(expiredEarly.metadata.order_id)),"0");
+ const cancelUnknown=await lost("8".repeat(64));
+ assert.equal((await reservedAdminCancel(cancelUnknown.metadata.order_id,async()=>true)).status,409);
+ const pendingCancel=await reservedAdminPaymentLink(cancelUnknown.metadata.order_id,async()=>true,cancelUnknown.id);
+ assert.equal(pendingCancel.status,409);assert.equal((await pendingCancel.json()).code,"terminal_unpaid");
+ assert.equal(sql("select state from public.reservation_attempts where id="+q(cancelUnknown.metadata.order_id)),"terminal_unpaid");
+
+ // Current paid evidence from the existing admin link button repairs a missed webhook.
+ assert.equal((await submit(recoveryOrder(),"9".repeat(64))).status,200);
+ const missed=latestSession();pay(missed);
+ const repaired=await reservedAdminPaymentLink(missed.metadata.order_id,async()=>true);
+ assert.equal(repaired.status,409);assert.equal((await repaired.json()).code,"paid");
+ assert.equal(sql("select status from public.orders where id="+q(missed.metadata.order_id)),"paid");
+ assert.equal(sql("select stock from public.products where legacy_id='p3'"),"4");
+ assert.equal(mailKeys.size,9);
+
+ // Admin can start the first provider session for an already reserved order,
+ // using the same CAS/key; cancellation of a never-started order is atomic.
+ function reserveManual(owner:string,deadline:number){
+   const catalog=rpc("reservation_catalog",{}) as Catalog;
+   const priced=priceOrder(recoveryOrder(),catalog);
+   return rpc("reservation_create",{p_owner:owner,p_fingerprint:"e".repeat(64),p_catalog:catalog,p_priced:priced,
+     p_account:"acct_synthetic",p_livemode:false,p_expiry:deadline,p_origin:"https://shop.invalid"});
+ }
+ const manual=reserveManual("c".repeat(64),Math.floor(Date.now()/1000)+1860);
+ const beforeManual=createCalls;
+ const links=await Promise.all([reservedAdminPaymentLink(manual.id,async()=>true),reservedAdminPaymentLink(manual.id,async()=>true)]);
+ assert.ok(links.some(x=>x.status===200));assert.equal(createCalls,beforeManual+1);
+ assert.equal((await reservedAdminPaymentLink(manual.id,async()=>true)).status,200);assert.equal(createCalls,beforeManual+1);
+ assert.equal((await reservedAdminCancel(manual.id,async()=>true)).status,200);
+ const never=reserveManual("d".repeat(64),Math.floor(Date.now()/1000)+1860);
+ assert.equal((await reservedAdminCancel(never.id,async()=>true)).status,200);
+ assert.equal(sql("select state from public.reservation_attempts where id="+q(never.id)),"terminal_unpaid");
+ assert.equal(createCalls,beforeManual+1);
+ const old=reserveManual("e".repeat(64),Math.floor(Date.now()/1000)-1);
+ const oldLink=await reservedAdminPaymentLink(old.id,async()=>true);assert.equal(oldLink.status,409);
+ assert.equal((await oldLink.json()).code,"restart");
+ assert.equal(sql("select count(*) from public.reservation_holds where order_id="+q(old.id)),"0");
+ assert.equal(createCalls,beforeManual+1);
+ const legacyId=sql("insert into public.orders(order_number,total) values('SYNTHETIC-LEGACY',100) returning id");
+ const legacy=await reservedAdminPaymentLink(legacyId,async()=>true);
+ assert.equal(legacy.status,409);assert.equal((await legacy.json()).code,"legacy_unverified");
+ assert.equal(createCalls,beforeManual+1);
+ assert.equal(sql("select status from public.orders where id="+q(legacyId)),"new");
+
  // Distinct requests concurrently compete for remaining soap, using actual RPC.
  const cat=rpc("reservation_catalog",{}) as Catalog;
  const priced=priceOrder(order(false),cat);
