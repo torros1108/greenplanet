@@ -7,7 +7,7 @@ import {priceOrder,type OrderInput,type Catalog} from "../lib/reservationPricing
 import {readFile} from "node:fs/promises";
 
 if(process.env.GITHUB_ACTIONS!=="true"||process.env.CI!=="true"||!process.env.GP_TEST_SOCKET||!process.env.GP_TEST_PSQL)throw Error("Disposable DB only");
-const exe=process.env.GP_TEST_PSQL;
+const exe:string=process.env.GP_TEST_PSQL!;
 const socket=process.env.GP_TEST_SOCKET;
 assert.match(socket,/\/gp-route\.[^/]+\/socket$/);
 const args=["--no-psqlrc","--host="+socket,"--port=55441","--dbname=postgres","--username="+process.env.GP_TEST_USER,"-v","ON_ERROR_STOP=1","-Atq"];
