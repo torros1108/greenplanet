@@ -47,6 +47,7 @@ export function reservationPorts(config:Config):Ports{
     reserve:v=>rpc("reservation_create",{p_owner:v.ownerHash,p_fingerprint:v.fingerprint,p_catalog:v.catalog,
       p_priced:v.priced,p_account:v.account,p_livemode:v.livemode,p_expiry:v.expiresAt,p_origin:v.siteOrigin}),
     claimCreate:id=>rpc("reservation_claim_create",{p_id:id}),
+    abandonUnstarted:id=>rpc("reservation_abandon_unstarted",{p_id:id}),
     bind:v=>rpc("reservation_bind",{p_id:v.attemptId,p_session:v.sessionId,p_pi:v.paymentIntentId,p_expiry:v.expiresAt}),
     byOrder:reservationAttemptById,
     requestCancellation:id=>rpc("reservation_request_cancel",{p_id:id}),
