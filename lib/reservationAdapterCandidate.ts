@@ -147,6 +147,8 @@ async function createFirstReservedSession(a:Attempt,config:Config,ports:Ports):P
     if(p.session.payment_intent!==null&&!matchIntent(a,p))return {status:"reconcile"};
     if(!await ports.bind({attemptId:a.id,sessionId:p.session.id,paymentIntentId:p.session.payment_intent,expiresAt:p.session.expires_at}))
       return {status:"reconcile"};
+    const current=await ports.byOrder(a.id);
+    if(current?.state!=="bound"||current.cancellationRequested||current.sessionId!==p.session.id)return {status:"reconcile"};
     return {status:"ready",url:p.session.url,orderNumber:a.orderNumber,sessionId:p.session.id};
   }catch{/* ambiguous creation stays held; never release or blindly retry */}
   return {status:"reconcile"};
