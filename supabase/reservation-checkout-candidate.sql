@@ -211,6 +211,8 @@ begin
             then raise exception using errcode='P0002',message='variant stock mismatch'; end if;
         end if;
       end loop;
+      -- The trigger sees other holds only; retain current rows until variant
+      -- calculation is complete inside the same transaction.
       update public.products p set stock=p.stock-required_qty::int,
         variants=(select coalesce(jsonb_agg(case when h.quantity is null then v.item
           else jsonb_set(v.item,'{stock}',to_jsonb((v.item->>'stock')::int-h.quantity)) end order by v.ordinality),'[]'::jsonb)
@@ -258,4 +260,153 @@ grant execute on function public.reservation_catalog(),public.reservation_attemp
  public.reservation_bind(uuid,text,text,bigint),public.reservation_request_cancel(uuid),
  public.reservation_settle(uuid,text,text,text,text,bigint,text,text,boolean),public.reservation_claim_fulfilment(uuid),
  public.reservation_ack_fulfilment(uuid) to service_role;
+
+-- Prevent catalogue edits/deletions that would invalidate outstanding holds.
+-- Deferred trigger sees the final inventory and hold state at COMMIT, including
+-- atomic paid-consumption updates which remove their own holds before commit.
+create or replace function public.reservation_guard_product() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $
+declare p public.products%rowtype; h record; available integer; variant_count integer;
+begin
+ if not exists(select 1 from public.reservation_holds where product_key=old.legacy_id) then return null; end if;
+ select * into p from public.products where legacy_id=old.legacy_id;
+ if not found or p.stock<(select sum(quantity) from public.reservation_holds where product_key=old.legacy_id) then
+   raise exception 'Inventory is reserved';
+ end if;
+ for h in select variant_key,sum(quantity) as required from public.reservation_holds
+   where product_key=old.legacy_id group by variant_key loop
+   if h.variant_key='' then
+     if jsonb_array_length(p.variants)>0 then raise exception 'Inventory variant is reserved'; end if;
+   else
+     select count(*),min((v->>'stock')::int) into variant_count,available from jsonb_array_elements(p.variants) v where v->>'id'=h.variant_key;
+     if variant_count<>1 or available is null or available<h.required then raise exception 'Inventory variant is reserved'; end if;
+   end if;
+ end loop;
+ return null;
+end $;
+revoke all on function public.reservation_guard_product() from public,anon,authenticated;
+drop trigger if exists reservation_product_guard on public.products;
+create constraint trigger reservation_product_guard after update or delete on public.products
+deferrable initially deferred for each row execute function public.reservation_guard_product();
+
+-- Keep the existing legacy payment RPC body intact except for a fail-closed
+-- check: reservation orders can NEVER be consumed by the legacy webhook RPC.
+create or replace function public.process_stripe_checkout_payment(
+  p_event_id text,
+  p_order_id uuid,
+  p_amount_total bigint
+)
+returns table(processed boolean, reason text)
+language plpgsql
+security definer
+set search_path = public
+as $
+declare
+  inserted_count integer;
+  order_total numeric(10, 2);
+  order_status text;
+  expected_amount bigint;
+  stock_item record;
+  product_row public.products%rowtype;
+  updated_variants jsonb;
+begin
+  if exists(select 1 from public.reservation_attempts where id=p_order_id) then
+    raise exception 'Reservation order requires reservation settlement';
+  end if;
+  if coalesce(trim(p_event_id), '') = '' then
+    raise exception 'Stripe event-id mangler';
+  end if;
+
+  insert into public.stripe_webhook_events (event_id, order_id)
+  values (p_event_id, p_order_id)
+  on conflict (event_id) do nothing;
+  get diagnostics inserted_count = row_count;
+
+  if inserted_count = 0 then
+    return query select false, 'duplicate'::text;
+    return;
+  end if;
+
+  select total, status
+  into order_total, order_status
+  from public.orders
+  where id = p_order_id
+  for update;
+
+  if not found then
+    raise exception 'Ordren findes ikke';
+  end if;
+
+  expected_amount := round(order_total * 100)::bigint;
+  if p_amount_total <> expected_amount then
+    raise exception 'Stripe-beløb stemmer ikke med ordren';
+  end if;
+
+  if order_status in ('paid', 'packed', 'sent') then
+    return query select false, 'already_paid'::text;
+    return;
+  end if;
+
+  for stock_item in
+    select
+      item.value ->> 'id' as product_id,
+      item.value #>> '{selectedVariant,id}' as variant_id,
+      count(*)::integer as quantity
+    from public.order_lines ol
+    cross join lateral jsonb_array_elements(ol.items) as item(value)
+    where ol.order_id = p_order_id
+      and coalesce(item.value ->> 'id', '') <> ''
+    group by item.value ->> 'id', item.value #>> '{selectedVariant,id}'
+    order by item.value ->> 'id', item.value #>> '{selectedVariant,id}'
+  loop
+    select *
+    into product_row
+    from public.products
+    where legacy_id = stock_item.product_id
+    for update;
+
+    if not found then
+      continue;
+    end if;
+
+    updated_variants := product_row.variants;
+    if coalesce(stock_item.variant_id, '') <> '' then
+      select coalesce(
+        jsonb_agg(
+          case
+            when variant.value ->> 'id' = stock_item.variant_id
+              then jsonb_set(
+                variant.value,
+                '{stock}',
+                to_jsonb(greatest(0, coalesce((variant.value ->> 'stock')::integer, 0) - stock_item.quantity))
+              )
+            else variant.value
+          end
+          order by variant.ordinality
+        ),
+        '[]'::jsonb
+      )
+      into updated_variants
+      from jsonb_array_elements(coalesce(product_row.variants, '[]'::jsonb))
+        with ordinality as variant(value, ordinality);
+    end if;
+
+    update public.products
+    set
+      stock = greatest(0, coalesce(stock, 0) - stock_item.quantity),
+      variants = updated_variants
+    where id = product_row.id;
+  end loop;
+
+  update public.orders
+  set status = 'paid'
+  where id = p_order_id;
+
+  return query select true, 'processed'::text;
+end;
+$;
+
+revoke all on function public.process_stripe_checkout_payment(text, uuid, bigint) from public, anon, authenticated;
+grant execute on function public.process_stripe_checkout_payment(text, uuid, bigint) to service_role;
+
 commit;
