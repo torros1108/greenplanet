@@ -11,7 +11,7 @@ const exe:string=process.env.GP_TEST_PSQL!;
 const socket=process.env.GP_TEST_SOCKET;
 assert.match(socket,/\/gp-route\.[^/]+\/socket$/);
 const args=["--no-psqlrc","--host="+socket,"--port=55441","--dbname=postgres","--username="+process.env.GP_TEST_USER,"-v","ON_ERROR_STOP=1","-Atq"];
-const env={PATH:process.env.PATH||"/usr/bin:/bin",HOME:process.env.HOME||"/tmp"};
+const env={NODE_ENV:"test" as const,PATH:process.env.PATH||"/usr/bin:/bin",HOME:process.env.HOME||"/tmp"};
 const q=(v:unknown)=>v===null||v===undefined?"null":typeof v==="boolean"||typeof v==="number"?String(v):"'"+(typeof v==="string"?v:JSON.stringify(v)).replaceAll("'","''")+"'";
 function sql(s:string){return execFileSync(exe,args.concat(["-c",s]),{env,encoding:"utf8"}).trim();}
 function rpc(name:string,params:Record<string,unknown>){assert.match(name,/^reservation_[a-z_]+$/);
