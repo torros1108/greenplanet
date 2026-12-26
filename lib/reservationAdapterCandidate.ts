@@ -170,8 +170,9 @@ export async function handleReservationStripeEvidence(raw:string,signature:strin
      (a.sessionId&&e.data.object.id!==a.sessionId)||e.data.object.metadata?.reservation_id!==a.id)
     return "mismatch";
   let p:ProviderSnapshot;
-  try{p=await ports.provider.retrieve(a.sessionId||e.data.object.id);}catch{return "reconcile";}
-  if(!await bindRetrievedSession(a,p,ports))return "mismatch";
+  const retrievedId=a.sessionId||e.data.object.id;
+  try{p=await ports.provider.retrieve(retrievedId);}catch{return "reconcile";}
+  if(p.session.id!==retrievedId||!await bindRetrievedSession(a,p,ports))return "mismatch";
   return settleCurrentSnapshot(a,p,e.id,intendedUnpaid,ports);
 }
 // A create response may have been lost. Only a current independently retrieved
