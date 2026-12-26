@@ -233,3 +233,167 @@ insert into public.products(legacy_id,slug,title,brand,category,description,pric
  ('atomic-last','atomic-last','Synthetic atomic','test','test','test',100,1,'[{"id":"s","stock":1}]','live'),
  ('atomic-good','atomic-good','Synthetic atomic good','test','test','test',120,4,'[]','live'),
  ('atomic-bad','atomic-bad','Synthetic atomic bad','test','test','test',100,0,'[]','live');
+
+-- Phase 3 test-only paid consumption and fulfilment ownership.
+alter table inventory_test.attempts add column expected_pi text unique;
+alter table inventory_test.attempts add column reconciliation_required boolean not null default false;
+create table inventory_test.paid_events (
+  event_id text primary key,
+  request_key uuid not null references inventory_test.attempts(request_key),
+  session_id text not null,
+  payment_intent text not null,
+  outcome text not null
+);
+create table inventory_test.fulfilment_claims (
+  order_id uuid primary key references public.orders(id),
+  owner_token uuid not null unique
+);
+alter table inventory_test.paid_events enable row level security;
+alter table inventory_test.fulfilment_claims enable row level security;
+revoke all on inventory_test.paid_events,inventory_test.fulfilment_claims from public,anon,authenticated;
+
+-- Mock provider adapter binds PI only after authoritative session association.
+create function inventory_test.bind_pi(p_request uuid,p_session text,p_pi text,p_verified boolean)
+returns text language plpgsql security invoker
+set search_path=pg_catalog,public,inventory_test as $$
+declare a inventory_test.attempts%rowtype;
+begin
+  select * into a from inventory_test.attempts where request_key=p_request for update;
+  if not found or p_verified is distinct from true or a.session_id is null
+    or a.session_id is distinct from p_session or coalesce(p_pi,'')=''
+    or a.provider_state not in ('open','async_pending') then return 'unverified'; end if;
+  if a.expected_pi is not null then
+    if a.expected_pi=p_pi then return 'bound'; else return 'mismatch'; end if;
+  end if;
+  begin
+    update inventory_test.attempts set expected_pi=p_pi where request_key=p_request;
+  exception when unique_violation then return 'mismatch';
+  end;
+  return 'bound';
+end $$;
+revoke all on function inventory_test.bind_pi(uuid,text,text,boolean) from public,anon,authenticated;
+
+-- The caller models a trusted verified paid event, not arbitrary client data.
+-- Check identity + amount before deduplicating. Unknown/early events await binding.
+create function inventory_test.consume_paid(p_request uuid,p_event text,p_session text,p_pi text,
+ p_verified boolean,p_account text,p_live boolean,p_currency text,p_amount integer)
+returns text language plpgsql security invoker
+set search_path=pg_catalog,public,inventory_test as $$
+declare
+  a inventory_test.attempts%rowtype;
+  o public.orders%rowtype;
+  e inventory_test.paid_events%rowtype;
+  k text;
+  prod public.products%rowtype;
+  needed record;
+  required_qty bigint;
+  variant_count integer;
+  variant_stock integer;
+  outcome text;
+begin
+  select * into a from inventory_test.attempts where request_key=p_request for update;
+  if not found or p_verified is distinct from true then return 'unverified'; end if;
+  select * into strict o from public.orders where id=a.order_id for update;
+  if p_account is distinct from a.provider_account or p_live is distinct from a.provider_live
+    or p_currency is distinct from a.currency or p_amount is distinct from (o.total*100)::integer
+    or coalesce(p_event,'')='' or coalesce(p_session,'')='' or coalesce(p_pi,'')=''
+    then return 'unverified'; end if;
+  if a.session_id is null or a.expected_pi is null then return 'unbound'; end if;
+  if a.session_id<>p_session or a.expected_pi<>p_pi then return 'mismatch'; end if;
+  -- Event-ID collision across attempts cannot authorize a second payment.
+  perform pg_advisory_xact_lock(hashtextextended(p_event,1));
+  select * into e from inventory_test.paid_events where event_id=p_event;
+  if found then
+    if e.request_key<>p_request or e.session_id<>p_session or e.payment_intent<>p_pi
+      then return 'mismatch'; end if;
+    return 'duplicate:'||e.outcome;
+  end if;
+  if a.provider_state='paid' then
+    insert into inventory_test.paid_events values(p_event,p_request,p_session,p_pi,'already_paid');
+    return 'already_paid';
+  end if;
+  if a.provider_state='terminal_unpaid' or a.reconciliation_required then
+    update inventory_test.attempts set reconciliation_required=true where request_key=p_request;
+    insert into inventory_test.paid_events values(p_event,p_request,p_session,p_pi,'reconcile');
+    return 'reconcile';
+  end if;
+  if a.provider_state not in ('open','async_pending') or o.status<>'new'
+    then return 'unbound'; end if;
+  -- Lock all keys deterministically and validate all stock/variants first.
+  -- Savepoint ensures no partial decrement or paid status on inconsistency.
+  outcome := 'paid';
+  begin
+    if not exists(select 1 from inventory_test.holds h where h.order_id=a.order_id)
+      then raise exception using errcode='P0002',message='missing hold'; end if;
+    for k in select distinct h.product_key from inventory_test.holds h
+      where h.order_id=a.order_id order by 1
+    loop
+      select * into prod from public.products p where p.legacy_id=k for update;
+      if not found then raise exception using errcode='P0002',message='missing product'; end if;
+      select sum(qty) into required_qty from inventory_test.holds h
+        where h.order_id=a.order_id and h.product_key=k;
+      if prod.stock<required_qty then raise exception using errcode='P0002',message='stock mismatch'; end if;
+      for needed in select h.variant_key,h.qty from inventory_test.holds h
+        where h.order_id=a.order_id and h.product_key=k
+      loop
+        if needed.variant_key='' then
+          if jsonb_array_length(prod.variants)>0 then
+            raise exception using errcode='P0002',message='variant mismatch'; end if;
+        else
+          select count(*),min((v->>'stock')::int) into variant_count,variant_stock
+            from jsonb_array_elements(prod.variants) v where v->>'id'=needed.variant_key;
+          if variant_count<>1 or variant_stock is null or variant_stock<needed.qty then
+            raise exception using errcode='P0002',message='variant stock mismatch'; end if;
+        end if;
+      end loop;
+      -- Exact decrement, not clamping. Other held orders remain held.
+      update public.products p set stock=p.stock-required_qty::int,
+        variants=(select coalesce(jsonb_agg(case when h.qty is null then v.item
+          else jsonb_set(v.item,'{stock}',to_jsonb((v.item->>'stock')::int-h.qty)) end
+          order by v.ordinality),'[]'::jsonb)
+          from jsonb_array_elements(p.variants) with ordinality v(item,ordinality)
+          left join inventory_test.holds h on h.order_id=a.order_id and h.product_key=k
+            and h.variant_key=v.item->>'id')
+        where p.legacy_id=k;
+    end loop;
+    delete from inventory_test.holds where order_id=a.order_id;
+    update public.orders set status='paid' where id=a.order_id;
+    update inventory_test.attempts set provider_state='paid' where request_key=p_request;
+  exception when no_data_found then
+    outcome := 'reconcile';
+    update inventory_test.attempts set reconciliation_required=true where request_key=p_request;
+  end;
+  insert into inventory_test.paid_events values(p_event,p_request,p_session,p_pi,outcome);
+  return outcome;
+end $$;
+revoke all on function inventory_test.consume_paid(uuid,text,text,text,boolean,text,boolean,text,integer)
+  from public,anon,authenticated;
+
+-- Fulfilment claim models durable exclusive outbox ownership, not actual delivery.
+-- A lost worker leaves a retained claim; no blind resend. Future outbox retry
+-- must reconcile the downstream provider acknowledgement/idempotency first.
+create function inventory_test.claim_fulfilment(p_request uuid,p_owner uuid)
+returns text language plpgsql security invoker
+set search_path=pg_catalog,public,inventory_test as $$
+declare a inventory_test.attempts%rowtype;
+declare owner uuid;
+begin
+  select * into a from inventory_test.attempts where request_key=p_request for update;
+  if not found or p_owner is null or a.provider_state<>'paid' or a.reconciliation_required
+    then return 'not_eligible'; end if;
+  if not exists (select 1 from public.orders where id=a.order_id and status='paid')
+    then return 'not_eligible'; end if;
+  select owner_token into owner from inventory_test.fulfilment_claims where order_id=a.order_id;
+  if found then
+    if owner=p_owner then return 'already_owned'; else return 'owned_elsewhere'; end if;
+  end if;
+  insert into inventory_test.fulfilment_claims values(a.order_id,p_owner);
+  return 'claimed';
+end $$;
+revoke all on function inventory_test.claim_fulfilment(uuid,uuid) from public,anon,authenticated;
+
+insert into public.products(legacy_id,slug,title,brand,category,description,price,stock,variants,status) values
+ ('paid-last','paid-last','Synthetic paid last','test','test','test',100,1,'[{"id":"s","stock":1},{"id":"m","stock":0}]','live'),
+ ('paid-mixed','paid-mixed','Synthetic paid mixed','test','test','test',120,3,'[]','live'),
+ ('paid-a','paid-a','Synthetic paid rollback first','test','test','test',100,1,'[]','live'),
+ ('paid-z','paid-z','Synthetic paid rollback second','test','test','test',100,1,'[]','live');
