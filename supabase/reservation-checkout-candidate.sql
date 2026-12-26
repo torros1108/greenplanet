@@ -265,7 +265,7 @@ grant execute on function public.reservation_catalog(),public.reservation_attemp
 -- Deferred trigger sees the final inventory and hold state at COMMIT, including
 -- atomic paid-consumption updates which remove their own holds before commit.
 create or replace function public.reservation_guard_product() returns trigger
-language plpgsql security definer set search_path=pg_catalog,public as $
+language plpgsql security definer set search_path=pg_catalog,public as $$
 declare p public.products%rowtype; h record; available integer; variant_count integer;
 begin
  if not exists(select 1 from public.reservation_holds where product_key=old.legacy_id) then return null; end if;
@@ -283,7 +283,7 @@ begin
    end if;
  end loop;
  return null;
-end $;
+end $$;
 revoke all on function public.reservation_guard_product() from public,anon,authenticated;
 drop trigger if exists reservation_product_guard on public.products;
 create constraint trigger reservation_product_guard after update or delete on public.products
@@ -300,7 +300,7 @@ returns table(processed boolean, reason text)
 language plpgsql
 security definer
 set search_path = public
-as $
+as $$
 declare
   inserted_count integer;
   order_total numeric(10, 2);
@@ -404,7 +404,7 @@ begin
 
   return query select true, 'processed'::text;
 end;
-$;
+$$;
 
 revoke all on function public.process_stripe_checkout_payment(text, uuid, bigint) from public, anon, authenticated;
 grant execute on function public.process_stripe_checkout_payment(text, uuid, bigint) to service_role;
