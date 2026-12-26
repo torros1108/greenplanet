@@ -42,7 +42,7 @@ export type Ports = {
   };
 };
 export type Config = {fingerprintSecret:string;account:string;livemode:boolean;siteOrigin:string;now:number};
-export type CheckoutResult = {status:"ready";url:string;orderNumber:string}|{status:"invalid"|"conflict"|"unavailable"|"catalog_changed"|"reconcile"};
+export type CheckoutResult = {status:"ready";url:string;orderNumber:string}|{status:"invalid"|"conflict"|"unavailable"|"catalog_changed"|"reconcile"|"restart"};
 
 const clean=(x:unknown)=>String(x??"").trim();
 const mac=(secret:string,value:string)=>createHmac("sha256",secret).update(value).digest("hex");
@@ -118,7 +118,9 @@ export async function beginReservedCheckout(payload:OrderInput,ownerToken:string
     if(typeof result==="string")return {status:result};
     a=result;
   }
-  if(a.ownerHash!==ownerHash||a.fingerprint!==fingerprint)return {status:"conflict"};
+  if(a.ownerHash!==ownerHash)return {status:"conflict"};
+  if(a.state==="paid"||a.state==="terminal_unpaid")return {status:"restart"};
+  if(a.fingerprint!==fingerprint)return {status:"conflict"};
   if(a.account!==config.account||a.livemode!==config.livemode||a.siteOrigin!==config.siteOrigin||!quoteMatches(a))return {status:"reconcile"};
   if(a.state==="bound"&&a.sessionId){
     try{
