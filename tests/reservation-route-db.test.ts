@@ -172,7 +172,10 @@ test("actual route handlers + candidate SQL + mocked Stripe and mail, no real ne
 
  // Signed webhook can bind an independently retrieved session when create response
  // was lost, then consume/release exactly once (never trust event body alone).
- const paidEarly=await lost("6".repeat(64));pay(paidEarly);
+ const paidEarly=await lost("6".repeat(64));
+ assert.equal((await signed({...paidEarly,metadata:{...paidEarly.metadata,reservation_id:"wrong"}},"evt_wrong_marker"))!.status,503);
+ assert.equal(sql("select state from public.reservation_attempts where id="+q(paidEarly.metadata.order_id)),"unknown");
+ pay(paidEarly);
  assert.equal((await signed(paidEarly,"evt_early_paid"))!.status,200);
  assert.equal(sql("select status from public.orders where id="+q(paidEarly.metadata.order_id)),"paid");
  assert.equal(sql("select stock from public.products where legacy_id='p3'"),"5");
