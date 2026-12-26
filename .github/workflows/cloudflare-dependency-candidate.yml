@@ -22,4 +22,6 @@ jobs:
       - run: pnpm exec tsc --noEmit --incremental false
       - run: pnpm run test:security
       - run: pnpm run test:admin
+      - name: Disposable PostgreSQL inventory regression
+        run: bash tests/inventory-reservation-db.sh
       - run: pnpm run cf:build
