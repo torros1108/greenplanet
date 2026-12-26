@@ -33,28 +33,32 @@ export async function reservedWebhookPOST(request:Request):Promise<Response|null
     const cfg=reservationConfig();
     if(a.account!==cfg.account||a.livemode!==cfg.livemode)return Response.json({error:"Betalingen kræver kontrol"},{status:503});
     const result=await handleReservationStripeEvidence(raw,sig,secret,cfg.now,reservationPorts(cfg));
-    if(["paid","already_paid","duplicate:paid","duplicate:already_paid"].includes(result)){
-      if(await claimReservationFulfilment(id)){
-        // Existing mail/profile/notification logic with its current idempotency
-        // keys; this claim remains retained on incomplete/ambiguous delivery.
-        const [order]=await supabaseAdminRequest<MailOrder[]>("orders?id=eq."+encodeURIComponent(id)+"&select=*,order_lines(title,note,card_text,total,items)");
-        if(order&&await sendOrderPaidEmails(order))await acknowledgeReservationFulfilment(id);
-      }
-    }
+    if(paidResult(result))await fulfilReservation(id);
     if(["reconcile","mismatch","unbound","unknown","duplicate:reconcile"].includes(result))
       return Response.json({error:"Betalingen kræver kontrol"},{status:503});
     return Response.json({received:true});
   }catch{return Response.json({error:"Betalingen kræver kontrol"},{status:503});}
 }
 
+function paidResult(result:string){return ["paid","already_paid","duplicate:paid","duplicate:already_paid"].includes(result);}
+async function fulfilReservation(id:string){
+  if(await claimReservationFulfilment(id)){
+    const [order]=await supabaseAdminRequest<MailOrder[]>("orders?id=eq."+encodeURIComponent(id)+"&select=*,order_lines(title,note,card_text,total,items)");
+    // Existing mail/profile/notification logic and keys; incomplete/ambiguous
+    // delivery keeps the durable claim unacknowledged, never blindly resends.
+    if(order&&await sendOrderPaidEmails(order))await acknowledgeReservationFulfilment(id);
+  }
+}
 // Existing admin authorization is checked before invoking this boundary.
 export async function reservedAdminCancel(id:string,authorize:()=>Promise<boolean>):Promise<Response>{
   try{
     const result=await requestReservedCancellation(id,authorize,reservationPorts(reservationConfig()));
     if(result==="terminal_unpaid"||result==="duplicate:terminal_unpaid"||result==="already_terminal")
       return Response.json({order:{id,status:"cancelled"}});
-    if(result==="paid"||result==="already_paid"||result==="duplicate:paid")
+    if(paidResult(result)){
+      await fulfilReservation(id);
       return Response.json({error:"Betalingen er gennemført. Ordren må ikke annulleres automatisk."},{status:409});
+    }
     return Response.json({error:"Annulleringen afventer betalingskontrol."},{status:result==="unauthorized"?401:409});
   }catch{return Response.json({error:"Annulleringen afventer kontrol."},{status:503});}
 }
