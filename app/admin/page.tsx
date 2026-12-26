@@ -510,8 +510,15 @@ export default function AdminPage() {
   async function createPaymentLink(orderId: string) {
     setError(""); setIsCreatingPayment(true);
     try {
-      const response = await fetch("/api/admin/stripe-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderId }) });
-      const data = await response.json() as { url?: string; error?: string };
+      let response = await fetch("/api/admin/stripe-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderId }) });
+      let data = await response.json() as { url?: string; error?: string; code?:string };
+      if (!response.ok && data.code === "unknown_session") {
+        const sessionId = window.prompt("Hvis du allerede kender denne ordres Checkout Session-id i Stripe (cs_...), kan du indsætte det her. Ellers vælg Annuller. Der oprettes ikke et nyt betalingslink.");
+        if (sessionId?.trim()) {
+          response = await fetch("/api/admin/stripe-checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderId, sessionId:sessionId.trim() }) });
+          data = await response.json() as typeof data;
+        }
+      }
       if (!response.ok || !data.url) throw new Error(data.error || "Betalingslink kunne ikke oprettes.");
       setPaymentLinks((current) => ({ ...current, [orderId]: data.url! }));
     } catch (error) { setError(error instanceof Error ? error.message : "Betalingslink kunne ikke oprettes."); }
