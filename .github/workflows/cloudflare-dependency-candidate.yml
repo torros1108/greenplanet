@@ -21,5 +21,8 @@ jobs:
       - run: pnpm run test:analytics
       - run: pnpm exec tsc --noEmit --incremental false
       - run: pnpm run test:security
+      - run: node --experimental-strip-types --test tests/reservation-adapter-candidate.test.ts
       - run: pnpm run test:admin
+      - name: Disposable PostgreSQL and mocked route integration
+        run: bash tests/reservation-route-db.sh
       - run: pnpm run cf:build

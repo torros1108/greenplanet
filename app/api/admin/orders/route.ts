@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import {reservationEnabled,reservationAttemptById} from "@/lib/reservationServer";
+import {reservedAdminCancel} from "@/lib/reservationHttp";
 import { adminCookie, isValidAdminSession } from "@/lib/adminAuth";
 import { supabaseAdminRequest } from "@/lib/supabaseAdmin";
 
@@ -41,6 +43,11 @@ export async function PATCH(request: Request) {
     if (!current) return NextResponse.json({ error: "Ordren findes ikke" }, { status: 404 });
     if (!canUpdateOrderStatus(current.status, payload.status)) {
       return NextResponse.json({ error: "Statusændringen er ikke tilladt. Betaling registreres via Stripe." }, { status: 409 });
+    }
+    if (reservationEnabled() && payload.status === "cancelled") {
+      const attempt = await reservationAttemptById(payload.id);
+      if (attempt) return reservedAdminCancel(payload.id,requireAdmin);
+      return NextResponse.json({error:"Ældre betalingslink kræver manuel afklaring."},{status:409});
     }
     const [order] = await supabaseAdminRequest(`orders?${filter}&status=eq.${encodeURIComponent(current.status)}`, {
       method: "PATCH",

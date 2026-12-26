@@ -413,6 +413,7 @@ export default function Home() {
   const [checkoutErrors, setCheckoutErrors] = useState<string[]>([]);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const checkoutSubmittingRef = useRef(false);
+  const checkoutOwnerRef = useRef("");
   const [message, setMessage] = useState("");
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [newsletterStatus, setNewsletterStatus] = useState("");
@@ -1002,9 +1003,15 @@ export default function Home() {
     let redirecting = false;
     try {
       sendEcommerceEvent("begin_checkout", ecommercePayload(checkoutTotal, cartAnalyticsItems(cart)));
+      const ownerStorageKey = "greenplanet-checkout-owner-v1";
+      try { checkoutOwnerRef.current ||= window.sessionStorage.getItem(ownerStorageKey) || ""; } catch {}
+      if (!/^[a-f0-9]{64}$/.test(checkoutOwnerRef.current)) {
+        checkoutOwnerRef.current = Array.from(window.crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+        try { window.sessionStorage.setItem(ownerStorageKey, checkoutOwnerRef.current); } catch {}
+      }
       const response = await fetch("/api/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Greenplanet-Checkout-Owner": checkoutOwnerRef.current },
         body: JSON.stringify(orderPayload)
       });
 
@@ -1040,7 +1047,11 @@ export default function Home() {
         window.alert("Betaling kunne ikke startes. Prøv igen eller kontakt Greenplanet.");
         return;
       } else {
-        const details = await response.json().catch(() => ({ error: "Betaling kunne ikke startes" })) as { error?: string };
+        const details = await response.json().catch(() => ({ error: "Betaling kunne ikke startes" })) as { error?: string; code?: string };
+        if (details.code === "restart") {
+          checkoutOwnerRef.current = "";
+          try { window.sessionStorage.removeItem(ownerStorageKey); } catch {}
+        }
         window.alert(details.error || "Betaling kunne ikke startes. Prøv igen eller kontakt Greenplanet.");
         return;
       }

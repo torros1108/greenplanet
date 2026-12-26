@@ -1,6 +1,6 @@
-import { supabaseAdminRequest } from "@/lib/supabaseAdmin";
-import { orderMailIdempotencyKey } from "@/lib/mailIdempotency";
-import { money as formatMoney } from "@/lib/money";
+import { supabaseAdminRequest } from "./supabaseAdmin.ts";
+import { orderMailIdempotencyKey } from "./mailIdempotency.ts";
+import { money as formatMoney } from "./money.ts";
 
 type MailTemplate = {
   slug: string;
@@ -251,4 +251,7 @@ export async function sendOrderPaidEmails(order: MailOrder) {
       body: JSON.stringify(updates)
     });
   }
+  return (!order.customer_email || !!(order.order_confirmation_sent_at || updates.order_confirmation_sent_at))
+    && (!order.customer_email || !order.create_customer_profile || !!(order.customer_welcome_sent_at || updates.customer_welcome_sent_at))
+    && (!adminEmail || !!(order.admin_notification_sent_at || updates.admin_notification_sent_at));
 }

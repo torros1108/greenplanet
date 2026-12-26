@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import {reservationEnabled} from "@/lib/reservationServer";
+import {reservedAdminPaymentLink} from "@/lib/reservationHttp";
 import { adminCookie, isValidAdminSession } from "@/lib/adminAuth";
 import { canCreatePaymentLink } from "@/lib/adminOperations";
 import { supabaseAdminRequest } from "@/lib/supabaseAdmin";
@@ -45,10 +47,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "STRIPE_SECRET_KEY mangler" }, { status: 500 });
     }
 
-    const payload = (await request.json()) as { orderId?: string };
+    const payload = (await request.json()) as { orderId?: string; sessionId?:string };
     if (!payload.orderId) {
       return NextResponse.json({ error: "Ordre mangler" }, { status: 400 });
     }
+
+    if (reservationEnabled()) return reservedAdminPaymentLink(payload.orderId,requireAdmin,payload.sessionId);
+    if (payload.sessionId) return NextResponse.json({error:"Sessionsafklaring er ikke aktiv."},{status:409});
 
     const [order] = await supabaseAdminRequest(
       `orders?id=eq.${encodeURIComponent(payload.orderId)}&select=*,order_lines(title,note,total)`

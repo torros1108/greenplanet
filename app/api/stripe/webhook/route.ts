@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import {reservationEnabled} from "@/lib/reservationServer";
+import {reservedWebhookPOST} from "@/lib/reservationHttp";
 import { sendOrderPaidEmails, type MailOrder } from "@/lib/mail";
 import { isPaidCheckoutEvent } from "@/lib/stripeEvents";
 import { verifyStripeSignature } from "@/lib/stripeSignature";
@@ -32,6 +34,10 @@ async function loadMailOrder(orderId: string) {
 }
 
 export async function POST(request: Request) {
+  if (reservationEnabled()) {
+    const result = await reservedWebhookPOST(request.clone());
+    if (result) return result;
+  }
   try {
     const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
     if (!webhookSecret) {
