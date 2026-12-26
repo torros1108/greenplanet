@@ -53,7 +53,7 @@ returns jsonb language sql stable security definer set search_path=pg_catalog,pu
  select jsonb_build_object('id',a.id,'orderNumber',o.order_number,'ownerHash',a.owner_hash,
  'fingerprint',a.fingerprint,'state',a.state,'account',a.account,'livemode',a.livemode,
  'expiresAt',a.expires_at,'siteOrigin',a.site_origin,'amount',a.amount,'currency',a.currency,
- 'sessionId',a.session_id,'paymentIntentId',a.payment_intent_id,
+ 'sessionId',a.session_id,'paymentIntentId',a.payment_intent_id,'cancellationRequested',a.cancellation_requested,
  'priced',jsonb_build_object('total',o.total,'customer',jsonb_build_object('email',o.customer_email),
  'delivery',jsonb_build_object('method',o.delivery_method),
  'lines',(select coalesce(jsonb_agg(jsonb_build_object('title',l.title,'note',l.note,'cardText',l.card_text,'items',l.items,'total',l.total) order by l.reservation_position),'[]'::jsonb)
@@ -132,9 +132,31 @@ end $$;
 create or replace function public.reservation_claim_create(p_id uuid) returns boolean
 language plpgsql security definer set search_path=pg_catalog,public as $$
 begin
-  update public.reservation_attempts set state='unknown' where id=p_id and state='reserved';
+  update public.reservation_attempts set state='unknown' where id=p_id and state='reserved' and not cancellation_requested;
   return found;
 end $$;
+
+
+-- Only a still-unstarted reservation can be cancelled without provider proof.
+-- Serializes against claim_create; unknown means create may have happened.
+create or replace function public.reservation_abandon_unstarted(p_id uuid) returns boolean
+language plpgsql security definer set search_path=pg_catalog,public as $$
+declare a public.reservation_attempts%rowtype; k text;
+begin
+ select * into a from public.reservation_attempts where id=p_id for update;
+ if not found or a.state<>'reserved' or a.session_id is not null or a.payment_intent_id is not null then return false; end if;
+ perform 1 from public.orders where id=p_id and status in ('new','confirmed') for update;
+ if not found then return false; end if;
+ for k in select distinct h.product_key from public.reservation_holds h where h.order_id=p_id order by 1 loop
+   perform 1 from public.products p where p.legacy_id=k for update;
+ end loop;
+ delete from public.reservation_holds where order_id=p_id;
+ update public.orders set status='cancelled' where id=p_id;
+ update public.reservation_attempts set state='terminal_unpaid',cancellation_requested=true where id=p_id;
+ return true;
+end $$;
+revoke all on function public.reservation_abandon_unstarted(uuid) from public,anon,authenticated;
+grant execute on function public.reservation_abandon_unstarted(uuid) to service_role;
 
 create or replace function public.reservation_bind(p_id uuid,p_session text,p_pi text,p_expiry bigint) returns boolean
 language plpgsql security definer set search_path=pg_catalog,public as $$
