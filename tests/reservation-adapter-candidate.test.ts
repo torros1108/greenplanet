@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {createHmac} from "node:crypto";
 import {readFile} from "node:fs/promises";
-import {beginReservedCheckout,handleReservationStripeEvidence,type Attempt,type Config,type Ports,type ProviderSnapshot} from "../lib/reservationAdapterCandidate.ts";
+import {beginReservedCheckout,handleReservationStripeEvidence,requestReservedCancellation,type Attempt,type Config,type Ports,type ProviderSnapshot} from "../lib/reservationAdapterCandidate.ts";
 import {priceOrder,type Catalog,type OrderInput} from "../lib/reservationPricingCandidate.ts";
 
 const config:Config={fingerprintSecret:"fictional-server-secret-only-for-contract-test",account:"acct_fake",livemode:false,siteOrigin:"https://shop.invalid",now:1800000000};
@@ -25,7 +25,7 @@ function order():OrderInput {
     delivery:{method:"Send direkte til modtager",recipientName:"Synthetic Recipient",address:"Test road",postcode:"0000",city:"Test",note:"Fictional"}};
 }
 function fake(){
-  let records=new Map<string,Attempt>(),calls={create:0,retrieve:0,settle:0,claim:0,bind:0},body:URLSearchParams|null=null,key="",createFails=false,catalogChanges=false;
+  let records=new Map<string,Attempt>(),calls={create:0,retrieve:0,settle:0,claim:0,bind:0,cancel:0,expire:0},body:URLSearchParams|null=null,key="",createFails=false,catalogChanges=false,expireRace=false;
   let latest:ProviderSnapshot|null=null;
   const settled:Array<{kind:string,eventId:string}>=[],events=new Set<string>();
   const ports:Ports={
@@ -42,6 +42,7 @@ function fake(){
     async bind(v){calls.bind++;const a=get(v.attemptId);if(!a||a.sessionId&&a.sessionId!==v.sessionId||a.paymentIntentId&&a.paymentIntentId!==v.paymentIntentId)return false;
       a.sessionId=v.sessionId;a.paymentIntentId=v.paymentIntentId;if(a.state==="unknown")a.state="bound";return true;},
     async byOrder(id){return get(id)||null;},
+    async requestCancellation(id){calls.cancel++;return !!get(id);},
     async settle(v){calls.settle++;const a=get(v.attemptId);if(!a)return "unknown";
       if(events.has(v.eventId))return "duplicate";
       events.add(v.eventId);settled.push({kind:v.kind,eventId:v.eventId});
@@ -53,7 +54,8 @@ function fake(){
         const a=[...records.values()][0];
         latest={account:a.account,session:{id:"cs_fake",url:"https://checkout.stripe.com/c/pay/cs_fake",status:"open",payment_status:"unpaid",amount_total:a.amount,currency:"dkk",livemode:false,mode:"payment",expires_at:a.expiresAt,metadata:{order_id:a.id,order_number:a.orderNumber},payment_intent:null},intent:null};
         return structuredClone(latest);},
-      async retrieve(id){calls.retrieve++;if(!latest||latest.session.id!==id)throw Error("synthetic missing");return structuredClone(latest);}
+      async retrieve(id){calls.retrieve++;if(!latest||latest.session.id!==id)throw Error("synthetic missing");return structuredClone(latest);},
+      async expire(id){calls.expire++;if(!latest||latest.session.id!==id)throw Error("synthetic missing");if(expireRace){setPaid();throw Error("synthetic completion race");}latest.session.status="expired";}
     }
   };
   function get(id:string){return [...records.values()].find(a=>a.id===id);}
@@ -63,7 +65,7 @@ function fake(){
     p.intent={id:"pi_fake",status:"succeeded",amount:a.amount,amount_received:a.amount,currency:"dkk",livemode:false,metadata:{order_id:a.id,order_number:a.orderNumber}};
   }
   return {ports,calls,settled,records,get body(){return body!;},get key(){return key;},get latest(){return latest!;},setPaid,
-    failCreate(){createFails=true;},changeCatalog(){catalogChanges=true;}};
+    failCreate(){createFails=true;},changeCatalog(){catalogChanges=true;},raceExpire(){expireRace=true;}};
 }
 function sign(f:ReturnType<typeof fake>,type="checkout.session.completed",id="evt_fake",secret="fictional-webhook-secret"){
   const raw=JSON.stringify({id,type,livemode:false,data:{object:f.latest.session}});
@@ -161,4 +163,20 @@ test("replay URL requires existing matching unexpired open session and trusted p
   f.latest.session.url="https://checkout.stripe.com/c/pay/cs_fake";
   assert.equal((await beginReservedCheckout(order(),owner,{...config,now:config.now+2000},f.ports)).status,"reconcile");
   assert.equal(f.calls.create,1);
+});
+
+test("admin cancellation requires authorization, persists intent, retrieves after expire, and handles completion race",async()=>{
+  const f=fake();await beginReservedCheckout(order(),owner,config,f.ports);
+  const a=[...f.records.values()][0];
+  assert.equal(await requestReservedCancellation(a.id,async()=>false,f.ports),"unauthorized");
+  assert.equal(f.calls.cancel,0);assert.equal(f.calls.expire,0);
+  assert.equal(await requestReservedCancellation(a.id,async()=>true,f.ports),"terminal_unpaid");
+  assert.equal(f.calls.cancel,1);assert.equal(f.calls.retrieve,2);assert.equal(f.calls.expire,1);
+  const g=fake();await beginReservedCheckout(order(),owner,config,g.ports);g.raceExpire();
+  assert.equal(await requestReservedCancellation([...g.records.values()][0].id,async()=>true,g.ports),"paid");
+  assert.equal(g.calls.expire,1);assert.equal(g.settled[0].kind,"paid");
+  const h=fake();await beginReservedCheckout(order(),owner,config,h.ports);
+  h.setPaid();h.latest.session.payment_status="unpaid";h.latest.intent!.status="processing";
+  assert.equal(await requestReservedCancellation([...h.records.values()][0].id,async()=>true,h.ports),"pending");
+  assert.equal(h.calls.expire,0);assert.equal(h.calls.settle,0);
 });
