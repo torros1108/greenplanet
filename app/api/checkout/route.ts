@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import {reservationEnabled} from "@/lib/reservationServer";
+import {reservedCheckoutPOST} from "@/lib/reservationHttp";
 import {
   giftboxPackagingPrice,
   matchesGiftboxContents,
@@ -268,6 +270,7 @@ async function createOrder(orderNumber: string, payload: OrderInput) {
 }
 
 export async function POST(request: Request) {
+  if (reservationEnabled()) return reservedCheckoutPOST(request);
   try {
     const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
     if (!stripeSecretKey) {
