@@ -51,7 +51,7 @@ export default async function GiftboxCollectionPage() {
       {
         "@type": "FAQPage",
         mainEntity: [
-          { "@type": "Question", name: "Kan jeg skrive en personlig hilsen?", acceptedAnswer: { "@type": "Answer", text: "Ja. Du kan skrive kortteksten, før gaveæsken lægges i kurven, og redigere den igen i kurven." } },
+          { "@type": "Question", name: "Kan jeg skrive en personlig hilsen?", acceptedAnswer: { "@type": "Answer", text: "Ja. Læg gaveæsken i kurven, og skriv eller redigér din personlige korttekst dér." } },
           { "@type": "Question", name: "Kan gaveæsken sendes direkte til modtageren?", acceptedAnswer: { "@type": "Answer", text: "Ja. Angiv modtagerens navn og adresse i checkout. Gaven sendes uden prisbilag." } },
           { "@type": "Question", name: "Hvad koster gaveæsken?", acceptedAnswer: { "@type": "Answer", text: "Den samlede pris består af produkterne og selve gaveæsken. Fragt vises særskilt i kurven og checkout." } }
         ]
@@ -92,14 +92,14 @@ export default async function GiftboxCollectionPage() {
             </div>
             <div className="category-guide-grid">
               <article><h3>Se hele indholdet</h3><p>Åbn gaveæsken for at se hvert produkt, de valgte varianter og prisfordelingen, før du bestiller.</p></article>
-              <article><h3>Tilføj din hilsen</h3><p>Skriv en personlig korttekst til familien eller modtageren. Teksten kan redigeres igen i kurven.</p></article>
+              <article><h3>Tilføj din hilsen</h3><p>Skriv eller redigér din personlige korttekst til familien eller modtageren i kurven.</p></article>
               <article><h3>Vælg leveringen</h3><p>Send til dig selv eller direkte til modtageren. Fragt og samlet pris vises inden betaling.</p></article>
             </div>
           </section>
           <section className="category-faq" aria-labelledby="giftbox-faq-title">
             <div><span className="section-eyebrow">Spørgsmål og svar</span><h2 id="giftbox-faq-title">Før du bestiller</h2></div>
             <div className="category-faq-list">
-              <details><summary>Kan jeg skrive en personlig hilsen?</summary><p>Ja. Du kan skrive kortteksten, før gaveæsken lægges i kurven, og redigere den igen i kurven.</p></details>
+              <details><summary>Kan jeg skrive en personlig hilsen?</summary><p>Ja. Læg gaveæsken i kurven, og skriv eller redigér din personlige korttekst dér.</p></details>
               <details><summary>Kan gaveæsken sendes direkte til modtageren?</summary><p>Ja. Angiv modtagerens navn og adresse i checkout. Gaven sendes uden prisbilag.</p></details>
               <details><summary>Hvad koster gaveæsken?</summary><p>Den samlede pris består af produkterne og selve gaveæsken. Fragt vises særskilt i kurven og checkout.</p></details>
             </div>
