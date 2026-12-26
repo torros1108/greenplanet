@@ -13,8 +13,8 @@ export async function reservedCheckoutPOST(request:Request):Promise<Response>{
     if(r.status==="ready")return Response.json({url:r.url,orderNumber:r.orderNumber});
     const message={invalid:"Kontrollér oplysningerne i kurven.",conflict:"Denne bestilling er ændret. Kontakt Greenplanet, før du prøver igen.",
       unavailable:"En vare er ikke længere tilgængelig. Kontrollér kurven.",catalog_changed:"Varer eller priser er ændret. Genindlæs siden.",
-      reconcile:"Betalingen afventer kontrol. Prøv ikke at oprette en ny ordre."}[r.status];
-    return Response.json({error:message},{status:r.status==="invalid"?400:409});
+      reconcile:"Betalingen afventer kontrol. Prøv ikke at oprette en ny ordre.",restart:"Den tidligere bestilling er afsluttet. Tryk Bestil igen for at starte en ny ordre."}[r.status];
+    return Response.json({error:message,code:r.status},{status:r.status==="invalid"?400:409});
   }catch{return Response.json({error:"Betaling kunne ikke startes. Prøv ikke at oprette en ny ordre."},{status:503});}
 }
 export async function reservedWebhookPOST(request:Request):Promise<Response|null>{
