@@ -39,10 +39,11 @@ function fake(){
       records.set(v.ownerHash,a);return a;
     },
     async claimCreate(id){calls.claim++;const a=get(id);if(!a||a.state!=="reserved")return false;a.state="unknown";return true;},
+    async abandonUnstarted(id){const a=get(id);if(!a||a.state!=="reserved")return false;a.state="terminal_unpaid";return true;},
     async bind(v){calls.bind++;const a=get(v.attemptId);if(!a||a.sessionId&&a.sessionId!==v.sessionId||a.paymentIntentId&&a.paymentIntentId!==v.paymentIntentId)return false;
       a.sessionId=v.sessionId;a.paymentIntentId=v.paymentIntentId;if(a.state==="unknown")a.state="bound";return true;},
     async byOrder(id){return get(id)||null;},
-    async requestCancellation(id){calls.cancel++;return !!get(id);},
+    async requestCancellation(id){calls.cancel++;const a=get(id);if(!a)return false;a.cancellationRequested=true;return true;},
     async settle(v){calls.settle++;const a=get(v.attemptId);if(!a)return "unknown";
       if(events.has(v.eventId))return "duplicate";
       events.add(v.eventId);settled.push({kind:v.kind,eventId:v.eventId});
@@ -52,7 +53,7 @@ function fake(){
     provider:{
       async create(p,k){calls.create++;body=p;key=k;if(createFails)throw Error("synthetic timeout");
         const a=[...records.values()][0];
-        latest={account:a.account,session:{id:"cs_fake",url:"https://checkout.stripe.com/c/pay/cs_fake",status:"open",payment_status:"unpaid",amount_total:a.amount,currency:"dkk",livemode:false,mode:"payment",expires_at:a.expiresAt,metadata:{order_id:a.id,order_number:a.orderNumber},payment_intent:null},intent:null};
+        latest={account:a.account,session:{id:"cs_fake",url:"https://checkout.stripe.com/c/pay/cs_fake",status:"open",payment_status:"unpaid",amount_total:a.amount,currency:"dkk",livemode:false,mode:"payment",expires_at:a.expiresAt,metadata:{order_id:a.id,order_number:a.orderNumber,reservation_id:a.id},payment_intent:null},intent:null};
         return structuredClone(latest);},
       async retrieve(id){calls.retrieve++;if(!latest||latest.session.id!==id)throw Error("synthetic missing");return structuredClone(latest);},
       async expire(id){calls.expire++;if(!latest||latest.session.id!==id)throw Error("synthetic missing");if(expireRace){setPaid();throw Error("synthetic completion race");}latest.session.status="expired";}
@@ -62,7 +63,7 @@ function fake(){
   function setPaid(){
     const a=[...records.values()][0],p=latest!;
     p.session.status="complete";p.session.payment_status="paid";p.session.payment_intent="pi_fake";
-    p.intent={id:"pi_fake",status:"succeeded",amount:a.amount,amount_received:a.amount,currency:"dkk",livemode:false,metadata:{order_id:a.id,order_number:a.orderNumber}};
+    p.intent={id:"pi_fake",status:"succeeded",amount:a.amount,amount_received:a.amount,currency:"dkk",livemode:false,metadata:{order_id:a.id,order_number:a.orderNumber,reservation_id:a.id}};
   }
   return {ports,calls,settled,records,get body(){return body!;},get key(){return key;},get latest(){return latest!;},setPaid,
     failCreate(){createFails=true;},changeCatalog(){catalogChanges=true;},raceExpire(){expireRace=true;}};
