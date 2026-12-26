@@ -26,7 +26,7 @@ export type Ports = {
   // claim ownerHash/fingerprint and preserve immutable order/lines.
   find(ownerHash:string):Promise<Attempt|null>;
   catalog():Promise<Catalog>;
-  reserve(input:{ownerHash:string;fingerprint:string;priced:OrderInput;account:string;livemode:boolean;expiresAt:number;siteOrigin:string}):
+  reserve(input:{ownerHash:string;fingerprint:string;catalog:Catalog;priced:OrderInput;account:string;livemode:boolean;expiresAt:number;siteOrigin:string}):
     Promise<Attempt|"unavailable"|"catalog_changed"|"conflict">;
   claimCreate(attemptId:string):Promise<boolean>;
   bind(input:{attemptId:string;sessionId:string;paymentIntentId:string|null;expiresAt:number}):Promise<boolean>;
@@ -111,10 +111,10 @@ export async function beginReservedCheckout(payload:OrderInput,ownerToken:string
   }catch{return {status:"invalid"};}
   let a=await ports.find(ownerHash);
   if(!a){
-    let priced:OrderInput;
-    try{priced=priceOrder(payload,await ports.catalog());}catch{return {status:"unavailable"};}
+    let priced:OrderInput,catalog:Catalog;
+    try{catalog=await ports.catalog();priced=priceOrder(payload,catalog);}catch{return {status:"unavailable"};}
     // 31 minutes reserves a small margin before Stripe's 30-minute minimum.
-    const result=await ports.reserve({ownerHash,fingerprint,priced,account:config.account,livemode:config.livemode,expiresAt:config.now+1860,siteOrigin:config.siteOrigin});
+    const result=await ports.reserve({ownerHash,fingerprint,catalog,priced,account:config.account,livemode:config.livemode,expiresAt:config.now+1860,siteOrigin:config.siteOrigin});
     if(typeof result==="string")return {status:result};
     a=result;
   }
