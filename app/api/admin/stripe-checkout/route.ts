@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import {reservationEnabled} from "@/lib/reservationServer";
+import {reservedAdminPaymentLink} from "@/lib/reservationHttp";
 import { adminCookie, isValidAdminSession } from "@/lib/adminAuth";
 import { canCreatePaymentLink } from "@/lib/adminOperations";
 import { supabaseAdminRequest } from "@/lib/supabaseAdmin";
@@ -49,6 +51,8 @@ export async function POST(request: Request) {
     if (!payload.orderId) {
       return NextResponse.json({ error: "Ordre mangler" }, { status: 400 });
     }
+
+    if (reservationEnabled()) return reservedAdminPaymentLink(payload.orderId);
 
     const [order] = await supabaseAdminRequest(
       `orders?id=eq.${encodeURIComponent(payload.orderId)}&select=*,order_lines(title,note,total)`
