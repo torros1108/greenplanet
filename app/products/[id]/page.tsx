@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { deliveryPrice } from "@/lib/checkoutPricing";
 import { money } from "@/lib/money";
 import { publicVariants } from "@/lib/catalogRules";
 import Link from "next/link";
@@ -265,6 +266,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
               <p className="lead">{product.description}</p>
               <div className="purchase-panel">
                 <AddToCartButton product={product} />
+                <p className="giftbox-purchase-note">Fragt: {deliveryPrice} kr. · Gratis afhentning efter aftale. Lagervarer pakkes normalt inden for 1–3 hverdage efter ordrebekræftelse.</p>
               </div>
               {product.giftbox && <Link className="detail-text-link" href="/#builder">Byg din egen gaveæske</Link>}
               {matchingProducts.length > 0 && (

@@ -11,10 +11,11 @@ import { giftboxes as initialGiftboxes, initialProducts, productSpecs, type Gift
 import { polishDanishProductCopy } from "@/lib/publicCopy";
 import { canAddProduct, isProductAvailable, publicVariants } from "@/lib/catalogRules";
 import { money } from "@/lib/money";
+import { deliveryPrice } from "@/lib/checkoutPricing";
 
 const boxPrice = 49;
 const cardPrice = 0;
-const deliveryShippingPrice = 49;
+const deliveryShippingPrice = deliveryPrice;
 const cartStorageKey = "greenplanet-cart";
 const orderStorageKey = "greenplanet-orders";
 const visitorSessionStorageKey = "greenplanet-visitor-session";
@@ -1701,7 +1702,21 @@ export default function Home() {
                   <div className="checkout-total-row"><span>Total inkl. fragt</span><strong>{money(checkoutTotal)}</strong></div>
                 </div>
                 <div className="checkout-section">
-                  <h3><span>1</span> Bestiller og fakturaadresse</h3>
+                  <h3><span>1</span> Hvordan skal gaven leveres?</h3>
+                  <div className="form-grid">
+                    <label className="form-field wide-field">
+                      <span>Leveringsform</span>
+                      <select value={deliveryMethod} onChange={(event) => setDeliveryMethod(event.target.value)}>
+                        <option>Send direkte til modtager</option>
+                        <option>Send til mig</option>
+                        <option>Afhentes / aftales</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p className="checkout-help">Fragt: {money(deliveryShippingPrice)}. Afhentning efter aftale er gratis. Lagervarer pakkes normalt inden for 1–3 hverdage efter ordrebekræftelse.</p>
+                </div>
+                <div className="checkout-section">
+                  <h3><span>2</span> Bestiller og fakturaadresse</h3>
                   <div className="form-grid">
                     <label className="form-field"><span>Navn eller firma</span><input autoComplete="name" value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Navn eller firma" /></label>
                     <label className="form-field"><span>E-mail</span><input type="email" autoComplete="email" value={customerEmail} onChange={(event) => setCustomerEmail(event.target.value)} placeholder="navn@email.dk" /></label>
@@ -1720,16 +1735,8 @@ export default function Home() {
                   </div>
                 </div>
                 <div className="checkout-section">
-                  <h3><span>2</span> Levering</h3>
+                  <h3><span>3</span> Leveringsoplysninger</h3>
                   <div className="form-grid">
-                    <label className="form-field wide-field">
-                      <span>Leveringsform</span>
-                      <select value={deliveryMethod} onChange={(event) => setDeliveryMethod(event.target.value)}>
-                        <option>Send direkte til modtager</option>
-                        <option>Send til mig</option>
-                        <option>Afhentes / aftales</option>
-                      </select>
-                    </label>
                     {!useBillingAsDelivery && <label className="form-field"><span>{deliveryNameLabel}</span><input autoComplete="shipping name" value={recipientName} onChange={(event) => setRecipientName(event.target.value)} placeholder={deliveryNameLabel} /></label>}
                     {deliveryMethod === "Send til mig" && (
                       <label className="checkbox-row wide-field">
@@ -1744,7 +1751,8 @@ export default function Home() {
                     {!isPickup && !useBillingAsDelivery && <label className="form-field wide-field"><span>{deliveryAddressLabel}</span><input autoComplete="shipping street-address" value={recipientAddress} onChange={(event) => setRecipientAddress(event.target.value)} placeholder="Vej og husnummer" /></label>}
                     {!isPickup && !useBillingAsDelivery && <label className="form-field"><span>Postnummer</span><input inputMode="numeric" autoComplete="shipping postal-code" value={recipientPostcode} onChange={(event) => setRecipientPostcode(event.target.value)} placeholder="Postnr." /></label>}
                     {!isPickup && !useBillingAsDelivery && <label className="form-field"><span>By</span><input autoComplete="shipping address-level2" value={recipientCity} onChange={(event) => setRecipientCity(event.target.value)} placeholder="By" /></label>}
-                    <label className="form-field wide-field"><span>{isPickup ? "Ønsket afhentningsdato" : "Ønsket leveringsdato"}</span><input type="date" min={new Date().toISOString().slice(0, 10)} value={deliveryDate} onChange={(event) => setDeliveryDate(event.target.value)} /></label>
+                    <label className="form-field wide-field"><span>{isPickup ? "Ønsket afhentningsdato (valgfri)" : "Ønsket leveringsdato (valgfri)"}</span><input type="date" aria-describedby="delivery-date-help" min={new Date().toISOString().slice(0, 10)} value={deliveryDate} onChange={(event) => setDeliveryDate(event.target.value)} /></label>
+                    <p className="checkout-help wide-field" id="delivery-date-help">Datoen er et ønske, ikke en garanti. {isPickup ? "Vi bekræfter tidspunktet med dig." : "Den forventede leveringsdato fremgår af vores bekræftelse."}</p>
                   </div>
                   <p className="checkout-help">
                     {isDirectDelivery
@@ -1756,7 +1764,7 @@ export default function Home() {
                   <label className="form-field wide-field"><span>Leveringsnote (valgfri)</span><textarea value={shipping} onChange={(event) => setShipping(event.target.value)} placeholder="Fx ring ikke på eller stil pakken ved døren" /></label>
                 </div>
                 <div className="checkout-section">
-                  <h3><span>3</span> Bekræft</h3>
+                  <h3><span>4</span> Bekræft</h3>
                   <p className="checkout-help">Tjek ordreoversigten, levering og kontaktoplysninger. Når du klikker videre, oprettes ordren og du sendes til Stripe for sikker kortbetaling.</p>
                   <div className="checkout-review-mobile">
                     <div><span>Bestiller</span><strong>{customerName || "Ikke udfyldt"}</strong></div>

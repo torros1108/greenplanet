@@ -120,3 +120,27 @@ test("GA4 ecommerce payload contains DKK and no customer data", () => {
   const event = ecommercePayload(198.95, [item], "GP-TEST-1");
   assert.deepEqual(event, { currency: "DKK", value: 198.95, transaction_id: "GP-TEST-1", items: [{ item_id: "p1", item_name: "Produkt", item_brand: "Brand", item_variant: "M", price: 149.95, quantity: 1 }] });
 });
+
+
+test("customer purchase copy keeps delivery price, gift message and dates honest", async () => {
+  const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
+  const [product, giftbox, category, checkout] = await Promise.all([
+    read("../app/products/[id]/page.tsx"), read("../app/giftboxes/[id]/page.tsx"),
+    read("../app/gaveaesker/page.tsx"), read("../app/page.tsx")
+  ]);
+  for (const page of [product, giftbox]) {
+    assert.match(page, /Fragt: \{deliveryPrice\} kr\. · Gratis afhentning efter aftale/);
+    assert.match(page, /pakkes normalt inden for 1–3 hverdage efter ordrebekræftelse/);
+  }
+  assert.match(giftbox, /personlig hilsen i kurven/);
+  assert.equal((category.match(/Læg gaveæsken i kurven, og skriv eller redigér din personlige korttekst dér\./g) || []).length, 2);
+  assert.doesNotMatch(category, /før gaveæsken lægges i kurven/);
+  assert.ok(checkout.indexOf("Hvordan skal gaven leveres?") < checkout.indexOf("Bestiller og fakturaadresse"));
+  assert.equal((checkout.match(/<select value=\{deliveryMethod\}/g) || []).length, 1);
+  assert.match(checkout, /Datoen er et ønske, ikke en garanti/);
+  assert.match(checkout, /aria-describedby="delivery-date-help"/);
+  assert.match(checkout, /const \[deliveryMethod, setDeliveryMethod\] = useState\("Send direkte til modtager"\)/);
+  assert.equal(shippingPrice("Send til mig"), 49);
+  assert.equal(shippingPrice("Send direkte til modtager"), 49);
+  assert.equal(shippingPrice("Afhentes / aftales"), 0);
+});
