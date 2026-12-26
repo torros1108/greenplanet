@@ -10,7 +10,7 @@ type Session = {
   amount_total: number | null; currency: string | null; livemode: boolean;
   mode: string; expires_at: number; metadata?: Metadata; payment_intent: string | null;
 };
-type Intent = {id:string; status:string; amount:number; amount_received:number; currency:string; livemode:boolean};
+type Intent = {id:string; status:string; amount:number; amount_received:number; currency:string; livemode:boolean; metadata?:Metadata};
 export type ProviderSnapshot = {account:string; session:Session; intent:Intent | null};
 export type Attempt = {
   id:string; orderNumber:string; ownerHash:string; fingerprint:string;
@@ -71,12 +71,13 @@ function matchSession(a:Attempt,p:ProviderSnapshot){
   return p.account===a.account&&s.livemode===a.livemode&&s.mode==="payment"&&
     s.amount_total===a.amount&&s.currency===a.currency&&s.metadata?.order_id===a.id&&
     s.metadata?.order_number===a.orderNumber&&s.expires_at===a.expiresAt&&
-    typeof s.id==="string"&&s.id.length>0&&(!a.sessionId||s.id===a.sessionId);
+    typeof s.id==="string"&&s.id.length>0&&(!a.sessionId||s.id===a.sessionId)&&(!a.paymentIntentId||s.payment_intent===a.paymentIntentId);
 }
 function matchIntent(a:Attempt,p:ProviderSnapshot){
   const s=p.session,pi=p.intent;
   return pi!==null&&s.payment_intent===pi.id&&(!a.paymentIntentId||a.paymentIntentId===pi.id)&&
-    pi.amount===a.amount&&pi.currency===a.currency&&pi.livemode===a.livemode;
+    pi.amount===a.amount&&pi.currency===a.currency&&pi.livemode===a.livemode&&
+    pi.metadata?.order_id===a.id&&pi.metadata?.order_number===a.orderNumber;
 }
 function paramsFor(a:Attempt){
   const p=new URLSearchParams();
@@ -120,7 +121,7 @@ export async function beginReservedCheckout(payload:OrderInput,ownerToken:string
   if(a.state==="bound"&&a.sessionId){
     try{
       const p=await ports.provider.retrieve(a.sessionId);
-      if(matchSession(a,p)&&p.session.status==="open"&&p.session.payment_status==="unpaid"&&p.session.expires_at>config.now&&safeCheckoutUrl(p.session.url))
+      if(matchSession(a,p)&&p.session.status==="open"&&p.session.payment_status==="unpaid"&&p.session.expires_at>config.now&&(p.session.payment_intent===null||matchIntent(a,p))&&safeCheckoutUrl(p.session.url))
         return {status:"ready",url:p.session.url,orderNumber:a.orderNumber};
     }catch{/* no release */}
     return {status:"reconcile"};
