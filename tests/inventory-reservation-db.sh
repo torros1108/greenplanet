@@ -111,6 +111,7 @@ p -q -c "update inventory_test.attempts set deadline=clock_timestamp()-interval 
 [[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == unbound ]]
 assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
 [[ "$(obs "'bound','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == open ]]
+assert_eq "select inventory_test.bind_pi('$req','synthetic-session','synthetic-pi-terminal',true)" bound
 [[ "$(obs "'browser_cancel'")" == open ]]
 [[ "$(obs "'admin_cancel'")" == open ]]
 [[ "$(obs "'terminal_unpaid','wrong-session',true,'synthetic-account',false,'dkk',10000")" == mismatch ]]
@@ -130,3 +131,111 @@ assert_eq "select status from public.orders where order_number='CI-ATOMIC-$req'"
 [[ "$(scalar "select $create2")" == created:* ]]
 assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
 echo "Phase 2: unknown/expired-local/delayed/cancelled-navigation keep holds; unverified and mismatched observations reject; only bound verified terminal unpaid releases once."
+
+# Phase 3: a late paid outcome after a verified terminal release cannot consume
+# the newly assigned reservation or claim fulfilment. It becomes reconciliation.
+assert_eq "select inventory_test.consume_paid('$req','late-paid','synthetic-session','synthetic-pi-terminal',true,'synthetic-account',false,'dkk',10000)" reconcile
+assert_eq "select reconciliation_required from inventory_test.attempts where request_key='$req'" t
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
+assert_eq "select stock from public.products where legacy_id='atomic-last'" 1
+assert_eq "select inventory_test.claim_fulfilment('$req','20000000-0000-0000-0000-000000000001')" not_eligible
+
+paid_req="10000000-0000-0000-0000-000000000011"
+paid_cart='[{"id":"paid-last","selectedVariant":{"id":"s"}},{"id":"paid-mixed"},{"id":"paid-mixed"}]'
+[[ "$(scalar "select inventory_test.atomic_create('$paid_req','$paid_cart')")" == created:* ]]
+assert_eq "select inventory_test.atomic_create('10000000-0000-0000-0000-000000000012','[{\"id\":\"paid-last\",\"selectedVariant\":{\"id\":\"s\"}}]')" unavailable
+assert_eq "select inventory_test.observe_provider('$paid_req','begin_create')" unknown
+pay() { scalar "select inventory_test.consume_paid('$paid_req',$*)"; }
+[[ "$(pay "'paid-early','paid-session','paid-pi',true,'synthetic-account',false,'dkk',34000")" == unbound ]]
+assert_eq "select count(*) from inventory_test.holds h join inventory_test.attempts a on a.order_id=h.order_id where a.request_key='$paid_req'" 2
+assert_eq "select inventory_test.observe_provider('$paid_req','bound','paid-session',true,'synthetic-account',false,'dkk',34000)" open
+assert_eq "select inventory_test.bind_pi('$paid_req','paid-session','paid-pi',true)" bound
+assert_eq "select inventory_test.bind_pi('$paid_req','paid-session','wrong-pi',true)" mismatch
+assert_eq "select inventory_test.observe_provider('$paid_req','async_pending','paid-session',true,'synthetic-account',false,'dkk',34000)" async_pending
+[[ "$(pay "'paid-wrong','paid-session','wrong-pi',true,'synthetic-account',false,'dkk',34000")" == mismatch ]]
+[[ "$(pay "'paid-wrong','paid-session','paid-pi',true,'synthetic-account',false,'dkk',33999")" == unverified ]]
+[[ "$(pay "'paid-wrong','paid-session','paid-pi',true,'synthetic-account',false,'usd',34000")" == unverified ]]
+[[ "$(pay "'paid-wrong','paid-session','paid-pi',false,'synthetic-account',false,'dkk',34000")" == unverified ]]
+assert_eq "select inventory_test.claim_fulfilment('$paid_req','20000000-0000-0000-0000-000000000002')" not_eligible
+
+# Concurrent same and distinct paid event IDs. Only one transaction consumes.
+pay1="inventory_test.consume_paid('$paid_req','paid-event-1','paid-session','paid-pi',true,'synthetic-account',false,'dkk',34000)"
+pay2="inventory_test.consume_paid('$paid_req','paid-event-2','paid-session','paid-pi',true,'synthetic-account',false,'dkk',34000)"
+APP=gp-paid-first p -Atq <<SQL >"$tmp/pay1" &
+begin;
+select $pay1;
+select pg_sleep(5);
+commit;
+SQL
+a=$!
+for i in {1..60}; do
+  [[ "$(scalar "select count(*) from pg_stat_activity where application_name='gp-paid-first' and wait_event='PgSleep'")" == 1 ]] && break
+  sleep .05
+done
+assert_eq "select count(*) from pg_stat_activity where application_name='gp-paid-first' and wait_event='PgSleep'" 1
+APP=gp-paid-duplicate p -Atq -c "select $pay1" >"$tmp/paydup" &
+b=$!
+APP=gp-paid-distinct p -Atq -c "select $pay2" >"$tmp/pay2" &
+c=$!
+for i in {1..40}; do
+  [[ "$(scalar "select count(*) from pg_stat_activity where application_name in ('gp-paid-duplicate','gp-paid-distinct') and wait_event_type='Lock'")" == 2 ]] && break
+  sleep .05
+done
+assert_eq "select count(*) from pg_stat_activity where application_name in ('gp-paid-duplicate','gp-paid-distinct') and wait_event_type='Lock'" 2
+wait "$a"; wait "$b"; wait "$c"
+[[ "$(head -n1 "$tmp/pay1")" == paid && "$(cat "$tmp/paydup")" == duplicate:paid && "$(cat "$tmp/pay2")" == already_paid ]]
+assert_eq "select stock from public.products where legacy_id='paid-last'" 0
+assert_eq "select v->>'stock' from public.products p cross join lateral jsonb_array_elements(p.variants) v where p.legacy_id='paid-last' and v->>'id'='s'" 0
+assert_eq "select v->>'stock' from public.products p cross join lateral jsonb_array_elements(p.variants) v where p.legacy_id='paid-last' and v->>'id'='m'" 0
+assert_eq "select stock from public.products where legacy_id='paid-mixed'" 1
+assert_eq "select count(*) from inventory_test.holds h join inventory_test.attempts a on a.order_id=h.order_id where a.request_key='$paid_req'" 0
+assert_eq "select status from public.orders where order_number='CI-ATOMIC-$paid_req'" paid
+assert_eq "select count(*) from inventory_test.paid_events where request_key='$paid_req'" 2
+assert_eq "select inventory_test.observe_provider('$paid_req','terminal_unpaid','paid-session',true,'synthetic-account',false,'dkk',34000)" paid
+assert_eq "select status from public.orders where order_number='CI-ATOMIC-$paid_req'" paid
+echo "Phase 3: real concurrent duplicate and distinct paid events consume exact mixed and variant stock once; stale terminal unpaid never undoes payment."
+
+# Persistent single owner claim, competing workers under actual lock wait.
+owner1='20000000-0000-0000-0000-000000000003'
+owner2='20000000-0000-0000-0000-000000000004'
+APP=gp-claim-first p -Atq <<SQL >"$tmp/claim1" &
+begin;
+select inventory_test.claim_fulfilment('$paid_req','$owner1');
+select pg_sleep(5);
+commit;
+SQL
+a=$!
+for i in {1..60}; do
+  [[ "$(scalar "select count(*) from pg_stat_activity where application_name='gp-claim-first' and wait_event='PgSleep'")" == 1 ]] && break
+  sleep .05
+done
+assert_eq "select count(*) from pg_stat_activity where application_name='gp-claim-first' and wait_event='PgSleep'" 1
+APP=gp-claim-second p -Atq -c "select inventory_test.claim_fulfilment('$paid_req','$owner2')" >"$tmp/claim2" &
+b=$!
+for i in {1..40}; do
+  [[ "$(scalar "select count(*) from pg_stat_activity where application_name='gp-claim-second' and wait_event_type='Lock'")" == 1 ]] && break
+  sleep .05
+done
+assert_eq "select count(*) from pg_stat_activity where application_name='gp-claim-second' and wait_event_type='Lock'" 1
+wait "$a"; wait "$b"
+[[ "$(head -n1 "$tmp/claim1")" == claimed && "$(cat "$tmp/claim2")" == owned_elsewhere ]]
+assert_eq "select inventory_test.claim_fulfilment('$paid_req','$owner1')" already_owned
+assert_eq "select count(*) from inventory_test.fulfilment_claims" 1
+echo "Phase 3: fulfilment ownership granted once under real contention; no actual fulfilment or mail."
+
+# Inconsistent later product stock must roll back earlier decrement, hold all,
+# record reconciliation and prevent release/fulfilment even after terminal signal.
+bad_req='10000000-0000-0000-0000-000000000021'
+[[ "$(scalar "select inventory_test.atomic_create('$bad_req','[{\"id\":\"paid-a\"},{\"id\":\"paid-z\"}]')")" == created:* ]]
+assert_eq "select inventory_test.observe_provider('$bad_req','begin_create')" unknown
+assert_eq "select inventory_test.observe_provider('$bad_req','bound','bad-session',true,'synthetic-account',false,'dkk',20000)" open
+assert_eq "select inventory_test.bind_pi('$bad_req','bad-session','bad-pi',true)" bound
+p -q -c "update public.products set stock=0 where legacy_id='paid-z'"
+assert_eq "select inventory_test.consume_paid('$bad_req','bad-event','bad-session','bad-pi',true,'synthetic-account',false,'dkk',20000)" reconcile
+assert_eq "select stock from public.products where legacy_id='paid-a'" 1
+assert_eq "select count(*) from inventory_test.holds h join inventory_test.attempts a on a.order_id=h.order_id where a.request_key='$bad_req'" 2
+assert_eq "select reconciliation_required from inventory_test.attempts where request_key='$bad_req'" t
+assert_eq "select status from public.orders where order_number='CI-ATOMIC-$bad_req'" new
+assert_eq "select inventory_test.observe_provider('$bad_req','terminal_unpaid','bad-session',true,'synthetic-account',false,'dkk',20000)" reconcile
+assert_eq "select inventory_test.claim_fulfilment('$bad_req','20000000-0000-0000-0000-000000000005')" not_eligible
+echo "Phase 3: inconsistent mixed stock rolls back first decrement, retains both holds and requires reconciliation."
