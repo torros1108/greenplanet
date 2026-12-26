@@ -31,12 +31,14 @@ export type Ports = {
   claimCreate(attemptId:string):Promise<boolean>;
   bind(input:{attemptId:string;sessionId:string;paymentIntentId:string|null;expiresAt:number}):Promise<boolean>;
   byOrder(orderId:string):Promise<Attempt|null>;
+  requestCancellation(attemptId:string):Promise<boolean>;
   settle(input:{attemptId:string;eventId:string;kind:"paid"|"terminal_unpaid";sessionId:string;paymentIntentId:string|null;amount:number;currency:"dkk";account:string;livemode:boolean}):Promise<string>;
   // These ports must use a pinned account/key (verified account/mode), never
   // untrusted event account or destination. create has stable body/key.
   provider:{
     create(body:URLSearchParams,idempotencyKey:string):Promise<ProviderSnapshot>;
     retrieve(sessionId:string):Promise<ProviderSnapshot>;
+    expire(sessionId:string):Promise<void>;
   };
 };
 export type Config = {fingerprintSecret:string;account:string;livemode:boolean;siteOrigin:string;now:number};
@@ -157,13 +159,17 @@ export async function handleReservationStripeEvidence(raw:string,signature:strin
     return "mismatch";
   let p:ProviderSnapshot;
   try{p=await ports.provider.retrieve(a.sessionId);}catch{return "reconcile";}
+  return settleCurrentSnapshot(a,p,e.id,intendedUnpaid,ports);
+}
+// Only server-held snapshots from an account-scoped provider port can enter.
+async function settleCurrentSnapshot(a:Attempt,p:ProviderSnapshot,eventId:string,intendedUnpaid:boolean,ports:Ports):Promise<string>{
   if(!matchSession(a,p))return "mismatch";
   const s=p.session;
   // Paid proof must come from the authoritative current Session AND PI, not
   // the event type alone. A stale unpaid event with current paid state settles paid.
   if(s.status==="complete"&&s.payment_status==="paid"&&matchIntent(a,p)&&p.intent?.status==="succeeded"&&p.intent.amount_received===a.amount){
     if(!a.paymentIntentId&&!await ports.bind({attemptId:a.id,sessionId:s.id,paymentIntentId:p.intent.id,expiresAt:s.expires_at}))return "reconcile";
-    return ports.settle({attemptId:a.id,eventId:e.id,kind:"paid",sessionId:s.id,paymentIntentId:p.intent.id,amount:a.amount,currency:"dkk",account:a.account,livemode:a.livemode});
+    return ports.settle({attemptId:a.id,eventId,kind:"paid",sessionId:s.id,paymentIntentId:p.intent.id,amount:a.amount,currency:"dkk",account:a.account,livemode:a.livemode});
   }
   // An expired session + no PI, or expired/complete unpaid + conclusively
   // cancelled matching PI, is terminal. requires_payment_method is not enough.
@@ -171,7 +177,27 @@ export async function handleReservationStripeEvidence(raw:string,signature:strin
     ((s.status==="expired"&&s.payment_intent===null&&p.intent===null&&!a.paymentIntentId)||
       ((s.status==="expired"||s.status==="complete")&&matchIntent(a,p)&&p.intent?.status==="canceled"))){
     if(p.intent&&!a.paymentIntentId&&!await ports.bind({attemptId:a.id,sessionId:s.id,paymentIntentId:p.intent.id,expiresAt:s.expires_at}))return "reconcile";
-    return ports.settle({attemptId:a.id,eventId:e.id,kind:"terminal_unpaid",sessionId:s.id,paymentIntentId:s.payment_intent,amount:a.amount,currency:"dkk",account:a.account,livemode:a.livemode});
+    return ports.settle({attemptId:a.id,eventId,kind:"terminal_unpaid",sessionId:s.id,paymentIntentId:s.payment_intent,amount:a.amount,currency:"dkk",account:a.account,livemode:a.livemode});
   }
   return "pending";
+}
+
+// Existing admin-cookie authorization must run inside this server boundary.
+// No browser cancellation or unauthenticated request calls this function.
+// requestCancellation persists the intent; no direct order-status PATCH.
+export async function requestReservedCancellation(orderId:string,authorizeAdmin:()=>Promise<boolean>,ports:Ports):Promise<string>{
+  if(!await authorizeAdmin())return "unauthorized";
+  const a=await ports.byOrder(orderId);
+  if(!a||!a.sessionId||!quoteMatches(a))return "reconcile";
+  if(!await ports.requestCancellation(a.id))return "reconcile";
+  let p:ProviderSnapshot;
+  try{
+    p=await ports.provider.retrieve(a.sessionId);
+    if(!matchSession(a,p))return "mismatch";
+    if(p.session.status==="open"&&p.session.payment_status==="unpaid"){
+      try{await ports.provider.expire(a.sessionId);}catch{/* completion may have raced expiration */}
+      p=await ports.provider.retrieve(a.sessionId); // never trust expire response
+    }
+  }catch{return "reconcile";}
+  return settleCurrentSnapshot(a,p,"cancel-reconcile:"+a.sessionId+":"+p.session.status+":"+p.session.payment_status,true,ports);
 }
