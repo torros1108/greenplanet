@@ -1,4 +1,4 @@
-import {beginReservedCheckout,handleReservationStripeEvidence,requestReservedCancellation} from "./reservationAdapterCandidate.ts";
+import {beginReservedCheckout,handleReservationStripeEvidence,requestReservedCancellation,recoverReservedAdminLink} from "./reservationAdapterCandidate.ts";
 import {reservationConfig,reservationPorts,reservationAttemptById,claimReservationFulfilment,acknowledgeReservationFulfilment} from "./reservationServer.ts";
 import {verifyStripeSignature} from "./stripeSignature.ts";
 import {supabaseAdminRequest} from "./supabaseAdmin.ts";
@@ -62,22 +62,21 @@ export async function reservedAdminCancel(id:string,authorize:()=>Promise<boolea
     return Response.json({error:"Annulleringen afventer betalingskontrol."},{status:result==="unauthorized"?401:409});
   }catch{return Response.json({error:"Annulleringen afventer kontrol."},{status:503});}
 }
-export async function reservedAdminPaymentLink(id:string):Promise<Response>{
+export async function reservedAdminPaymentLink(id:string,authorize:()=>Promise<boolean>,sessionHint?:string):Promise<Response>{
   try{
-    const a=await reservationAttemptById(id);
-    if(!a||a.state!=="bound"||!a.sessionId)return Response.json({error:"Betalingslinket kræver manuel afklaring. Opret ikke et ekstra link."},{status:409});
     const cfg=reservationConfig();
-    if(cfg.account!==a.account||cfg.livemode!==a.livemode)return Response.json({error:"Betalingslinket kræver kontrol."},{status:409});
-    const p=await reservationPorts(cfg).provider.retrieve(a.sessionId);
-    const s=p.session,pi=p.intent;
-    const validPI=s.payment_intent===null?!a.paymentIntentId&&pi===null:
-      pi&&pi.id===s.payment_intent&&(!a.paymentIntentId||pi.id===a.paymentIntentId)&&pi.amount===a.amount&&pi.currency===a.currency&&pi.livemode===a.livemode&&pi.metadata?.order_id===a.id&&pi.metadata?.order_number===a.orderNumber;
-    let validUrl=false;
-    try{const u=new URL(s.url||"");validUrl=u.protocol==="https:"&&u.hostname==="checkout.stripe.com"&&!u.username&&!u.password&&!u.port;}catch{}
-    if(!validUrl||!validPI||p.account!==a.account||s.id!==a.sessionId||s.mode!=="payment"||s.livemode!==a.livemode||
-       s.amount_total!==a.amount||s.currency!==a.currency||s.metadata?.order_id!==a.id||s.metadata?.order_number!==a.orderNumber||
-       s.expires_at!==a.expiresAt||s.expires_at<=cfg.now||s.status!=="open"||s.payment_status!=="unpaid")
-      return Response.json({error:"Det eksisterende betalingslink kræver kontrol."},{status:409});
-    return Response.json({id:s.id,url:s.url});
+    const result=await recoverReservedAdminLink(id,sessionHint,authorize,cfg,reservationPorts(cfg));
+    if(result.status==="ready")return Response.json({id:result.sessionId,url:result.url});
+    if(result.status==="paid"){
+      await fulfilReservation(id);
+      return Response.json({error:"Ordren er allerede betalt. Nyt betalingslink er ikke nødvendigt.",code:"paid"},{status:409});
+    }
+    const message=result.status==="unknown_session"?"Betalingssessionen er endnu ikke knyttet til ordren. Angiv kun et kendt Checkout Session-id fra Stripe; opret ikke en ny betaling."
+      :result.status==="legacy_unverified"?"Ordren er fra før reservationskontrollen. Alle tidligere Stripe-links skal afklares, før et nyt kan oprettes."
+      :result.status==="terminal_unpaid"||result.status==="restart"?"Den ubetalte reservation er afsluttet. Kunden skal starte en ny bestilling."
+      :result.status==="conflict"?"Sessionen stemmer ikke med ordren. Opret ikke et ekstra betalingslink."
+      :result.status==="unauthorized"?"Ikke logget ind"
+      :"Betalingslinket kræver kontrol. Opret ikke et ekstra betalingslink.";
+    return Response.json({error:message,code:result.status},{status:result.status==="unauthorized"?401:409});
   }catch{return Response.json({error:"Betalingslinket kræver kontrol."},{status:503});}
 }
