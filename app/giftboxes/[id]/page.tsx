@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { deliveryPrice } from "@/lib/checkoutPricing";
 import { isProductAvailable } from "@/lib/catalogRules";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -184,7 +185,8 @@ export default async function GiftboxPage({ params }: GiftboxPageProps) {
               {items.length > 0 && <a className="detail-text-link" href="#gaveaeskens-indhold">Se indholdet ({items.length} produkter)</a>}
               <div className="purchase-panel">
                 <AddGiftboxToCartButton id={giftbox.id} title={giftbox.title} note={giftbox.note} items={items} expectedItemCount={giftbox.productIds.length} total={total} boxPrice={boxPrice} />
-                <p className="giftbox-purchase-note">Tilføj en personlig hilsen i kurven. Gaven kan sendes direkte til modtageren.</p>
+                <p className="giftbox-purchase-note">Fragt: {deliveryPrice} kr. · Gratis afhentning efter aftale. Lagervarer pakkes normalt inden for 1–3 hverdage efter ordrebekræftelse.</p>
+                <p className="giftbox-purchase-note">Tilføj eller redigér en personlig hilsen i kurven. Gaven kan sendes direkte til modtageren.</p>
               </div>
               {items.length > 0 && (
                 <section id="gaveaeskens-indhold" className="giftbox-contents" aria-labelledby="gaveaeskens-indhold-titel" tabIndex={-1}>
