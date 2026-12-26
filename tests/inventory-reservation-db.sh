@@ -60,3 +60,73 @@ assert_eq "select inventory_test.try_hold('00000000-0000-0000-0000-000000000006'
 assert_eq "select qty from inventory_test.holds where product_key='mixed-good'" 2
 assert_eq "select inventory_test.try_hold('00000000-0000-0000-0000-000000000006')" f
 echo "Prototype: multi-product failure atomic, duplicate item counts aggregated, repeat rejected."
+
+# Phase 2 actual concurrent transactions: same last unit, distinct request IDs.
+create1="inventory_test.atomic_create('10000000-0000-0000-0000-000000000001','[{\"id\":\"atomic-last\",\"selectedVariant\":{\"id\":\"s\"}}]')"
+create2="inventory_test.atomic_create('10000000-0000-0000-0000-000000000002','[{\"id\":\"atomic-last\",\"selectedVariant\":{\"id\":\"s\"}}]')"
+APP=gp-atomic-first p -Atq <<SQL >"$tmp/atomic1" &
+begin;
+select $create1;
+select pg_sleep(5);
+commit;
+SQL
+a=$!
+for i in {1..60}; do
+  [[ "$(scalar "select count(*) from pg_stat_activity where application_name='gp-atomic-first' and wait_event='PgSleep'")" == 1 ]] && break
+  sleep .05
+done
+assert_eq "select count(*) from pg_stat_activity where application_name='gp-atomic-first' and wait_event='PgSleep'" 1
+APP=gp-atomic-second p -Atq -c "select $create2" >"$tmp/atomic2" &
+b=$!
+APP=gp-atomic-retry p -Atq -c "select $create1" >"$tmp/atomic-retry" &
+c=$!
+for i in {1..40}; do
+  [[ "$(scalar "select count(*) from pg_stat_activity where application_name in ('gp-atomic-second','gp-atomic-retry') and wait_event_type='Lock'")" == 2 ]] && break
+  sleep .05
+done
+assert_eq "select count(*) from pg_stat_activity where application_name in ('gp-atomic-second','gp-atomic-retry') and wait_event_type='Lock'" 2
+wait "$a"; wait "$b"; wait "$c"
+created="$(head -n1 "$tmp/atomic1")"
+[[ "$created" == created:* && "$(cat "$tmp/atomic2")" == unavailable && "$(cat "$tmp/atomic-retry")" == "retry:${created#created:}" ]]
+assert_eq "select count(*) from inventory_test.attempts" 1
+assert_eq "select count(*) from public.orders where order_number like 'CI-ATOMIC-%'" 1
+assert_eq "select count(*) from public.order_lines l join public.orders o on o.id=l.order_id where o.order_number like 'CI-ATOMIC-%'" 1
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
+assert_eq "select stock from public.products where legacy_id='atomic-last'" 1
+assert_eq "select inventory_test.atomic_create('10000000-0000-0000-0000-000000000001','[{\"id\":\"atomic-good\"}]')" conflict
+assert_eq "select inventory_test.atomic_create('10000000-0000-0000-0000-000000000003','[{\"id\":\"atomic-good\"},{\"id\":\"atomic-bad\"}]')" unavailable
+assert_eq "select count(*) from public.orders where order_number like 'CI-ATOMIC-%'" 1
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-good'" 0
+assert_eq "select count(*) from inventory_test.attempts" 1
+echo "Phase 2: two observed lock waits; one order and one line and hold, same-key retry returns same order, failed mixed cart and mismatched fingerprint leave no rows."
+
+req="10000000-0000-0000-0000-000000000001"
+obs() { scalar "select inventory_test.observe_provider('$req',$*)"; }
+[[ "$(obs "'begin_create'")" == unknown ]]
+[[ "$(obs "'timeout'")" == unknown ]]
+# Force only the synthetic local deadline to pass; this must not release stock.
+p -q -c "update inventory_test.attempts set deadline=clock_timestamp()-interval '1 second' where request_key='$req'"
+[[ "$(obs "'local_deadline'")" == unknown ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',false,'synthetic-account',false,'dkk',10000")" == unverified ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == unbound ]]
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
+[[ "$(obs "'bound','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == open ]]
+[[ "$(obs "'browser_cancel'")" == open ]]
+[[ "$(obs "'admin_cancel'")" == open ]]
+[[ "$(obs "'terminal_unpaid','wrong-session',true,'synthetic-account',false,'dkk',10000")" == mismatch ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'wrong-account',false,'dkk',10000")" == unverified ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',true,'dkk',10000")" == unverified ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',false,'usd',10000")" == unverified ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',false,'dkk',9999")" == unverified ]]
+[[ "$(obs "'async_pending','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == async_pending ]]
+[[ "$(obs "'local_deadline'")" == async_pending ]]
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
+assert_eq "select $create2" unavailable
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == terminal_unpaid ]]
+[[ "$(obs "'terminal_unpaid','synthetic-session',true,'synthetic-account',false,'dkk',10000")" == terminal_unpaid ]]
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 0
+assert_eq "select stock from public.products where legacy_id='atomic-last'" 1
+assert_eq "select status from public.orders where order_number='CI-ATOMIC-$req'" cancelled
+[[ "$(scalar "select $create2")" == created:* ]]
+assert_eq "select count(*) from inventory_test.holds where product_key='atomic-last'" 1
+echo "Phase 2: unknown/expired-local/delayed/cancelled-navigation keep holds; unverified and mismatched observations reject; only bound verified terminal unpaid releases once."
