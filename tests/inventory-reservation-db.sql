@@ -214,6 +214,7 @@ begin
   -- The adapter must independently verify a terminal unpaid provider outcome,
   -- including payment intent state and absence of pending delayed payment.
   if p_observation='terminal_unpaid' then
+    if exists(select 1 from inventory_test.attempts t where t.request_key=p_request and t.reconciliation_required) then return 'reconcile'; end if;
     for k in select distinct h.product_key from inventory_test.holds h where h.order_id=a.order_id order by 1
     loop
       perform 1 from public.products p where p.legacy_id=k for update;
@@ -332,7 +333,7 @@ begin
       if not found then raise exception using errcode='P0002',message='missing product'; end if;
       select sum(qty) into required_qty from inventory_test.holds h
         where h.order_id=a.order_id and h.product_key=k;
-      if prod.stock<required_qty then raise exception using errcode='P0002',message='stock mismatch'; end if;
+      if prod.stock<(select sum(h.qty) from inventory_test.holds h where h.product_key=k) then raise exception using errcode='P0002',message='stock mismatch'; end if;
       for needed in select h.variant_key,h.qty from inventory_test.holds h
         where h.order_id=a.order_id and h.product_key=k
       loop
@@ -342,7 +343,7 @@ begin
         else
           select count(*),min((v->>'stock')::int) into variant_count,variant_stock
             from jsonb_array_elements(prod.variants) v where v->>'id'=needed.variant_key;
-          if variant_count<>1 or variant_stock is null or variant_stock<needed.qty then
+          if variant_count<>1 or variant_stock is null or variant_stock<(select sum(h.qty) from inventory_test.holds h where h.product_key=k and h.variant_key=needed.variant_key) then
             raise exception using errcode='P0002',message='variant stock mismatch'; end if;
         end if;
       end loop;
@@ -375,8 +376,9 @@ revoke all on function inventory_test.consume_paid(uuid,text,text,text,boolean,t
 create function inventory_test.claim_fulfilment(p_request uuid,p_owner uuid)
 returns text language plpgsql security invoker
 set search_path=pg_catalog,public,inventory_test as $$
-declare a inventory_test.attempts%rowtype;
-declare owner uuid;
+declare
+  a inventory_test.attempts%rowtype;
+  owner uuid;
 begin
   select * into a from inventory_test.attempts where request_key=p_request for update;
   if not found or p_owner is null or a.provider_state<>'paid' or a.reconciliation_required
